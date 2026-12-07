@@ -47,8 +47,8 @@ def main():
         sys.set_int_max_str_digits(0)
 
     sys.path.insert(0, str(emu))
-    from agent_door import Door, player          # noqa: E402  (the emulator's own door)
-    from emulator_gui import FirmwareRunner, internet_tool  # noqa: E402
+    from agent_door import Door                                   # noqa: E402  (the emulator's own door)
+    from emulator_gui import FirmwareRunner, internet_tool, player  # noqa: E402
 
     runner = FirmwareRunner(a.work)
     runner.sd_card = a.sd
