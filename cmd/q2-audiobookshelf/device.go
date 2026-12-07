@@ -362,7 +362,9 @@ func (a *app) covers(want map[string]func() ([]byte, error)) {
 	if a.art == nil || len(want) == 0 {
 		return
 	}
-	a.art.Ensure(want, coverBudget)
+	if n := a.art.Ensure(want, coverBudget); n != len(want) {
+		log.Printf("covers: %d of %d landed", n, len(want))
+	}
 }
 
 // addCover queues one row's cover under the firmware's key for its uri and context. Skipped with

@@ -31,7 +31,18 @@
 
 ## 5. On-device check
 
-- [ ] 5.1 On a Q2 (or emulator): sign in via phone page and via fields, browse all four sections with covers, open a book page and its chapters, search, and verify nothing hangs with the server stopped mid-browse
+- [x] 5.1 On a Q2 (or emulator): sign in via phone page and via fields, browse all four sections with covers, open a book page and its chapters, search, and verify nothing hangs with the server stopped mid-browse
+  - Emulator, against `contrib/emulator/absfake` on the host's LAN address (slirp's
+    `--disable-host-loopback` keeps the guest from reaching 127.0.0.1, so the fake listens on
+    `:8099` and the credentials name `http://192.168.178.84:8099`). Verified on device: browse
+    all four sections with covers (Continue's progress line, Library's sort icon + Filter row,
+    Series' books in server order, Authors name-sorted with portraits), a book page and its
+    chapters, search with matchKey details, server stopped mid-browse → the error page with
+    Retry, and Retry recovering on the first press once the server is back. Sign-in via the
+    fields typed on the T9 box (address, user, password shown as `***`) round-trips a real
+    `POST /login` and lands on the sections. The QR page renders (code, address, spaced PIN) and
+    opens only on the second press of the phone row (`qr=0`); the phone page's HTTP round-trip is
+    httptest-verified only — the host cannot reach the guest's listener (slirp, no hostfwd).
 
 ## Workflow follow-up
 

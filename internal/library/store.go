@@ -43,7 +43,6 @@ type Store struct {
 
 type cacheEntry struct {
 	data any
-	err  error
 	at   time.Time
 }
 
@@ -181,23 +180,26 @@ func (s *Store) SignOut() error {
 	return err
 }
 
-// cached runs fetch, keeping its result for TTL; a second ask within the window is served from
-// the cache. An error is kept too, for the window: a server that just failed isn't hit again at
-// once.
+// cached runs fetch, keeping a good result for TTL; a second ask within the window is served from
+// the cache. An error is not kept: the firmware's Retry on an error page asks again at once, and
+// it must reach the server — a dead one is hit no more than the user's presses ask for.
 func get[T any](s *Store, key string, fetch func() (T, error)) (T, error) {
 	s.mu.Lock()
 	if e, ok := s.cache[key]; ok && time.Since(e.at) < s.TTL {
 		s.mu.Unlock()
 		data, _ := e.data.(T)
-		return data, e.err
+		return data, nil
 	}
 	s.mu.Unlock()
 	data, err := fetch()
+	if err != nil {
+		return data, err // nothing cached: the next ask (Retry) reaches the server
+	}
 	s.mu.Lock()
 	if s.cache == nil {
 		s.cache = map[string]cacheEntry{}
 	}
-	s.cache[key] = cacheEntry{data: any(data), err: err, at: time.Now()}
+	s.cache[key] = cacheEntry{data: any(data), at: time.Now()}
 	s.mu.Unlock()
 	return data, err
 }

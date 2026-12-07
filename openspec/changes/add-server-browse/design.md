@@ -54,8 +54,10 @@ PLAN §3; the docs are officially stale, which drives the defensive-parsing rule
   which conflicts with the press-to-open flow above. q2-podcasts and q2-subsonic both run `qr=0`;
   the card copy's lines match.
 - **Sections fetched fresh; one-minute in-memory cache.** The cache lives in the worker layer
-  (the Q2SPOT handler stays non-blocking), keyed by (endpoint, params). No disk cache in this
-  change — `books.json` arrives with the sync engine that has a reason to persist manifests.
+  (the Q2SPOT handler stays non-blocking), keyed by (endpoint, params). Good results only: an
+  error is never cached, so the error page's Retry reaches the server on its first press (the
+  firmware asks again only on user action, so a dead server is not hammered). No disk cache in
+  this change — `books.json` arrives with the sync engine that has a reason to persist manifests.
 - **`minified=1` + typed structs.** Only the fields listed in PLAN §3 are decoded; anything else
   is ignored by `encoding/json`'s default. This is the v1 answer to the stale docs.
 - **Client-side author paging.** `/api/libraries/:id/authors` is unpaginated server-side; the app

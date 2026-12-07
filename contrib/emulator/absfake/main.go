@@ -93,6 +93,19 @@ func expandedItem() string {
 		m + `,"userMediaProgress":` + progress() + `}`
 }
 
+// expandedItemFor is any other book's detail page: its minified shape with chapters inserted.
+func expandedItemFor(id string) string {
+	dur := 32400.0
+	for _, it := range books() {
+		if strings.Contains(it, `"`+id+`"`) {
+			return strings.Replace(it, `}}`, `,"chapters":`+chapters(dur, 8)+`}}`, 1)
+		}
+	}
+	return `{"id":"` + id + `","mediaType":"book","media":` +
+		strings.TrimSuffix(media(id, "A Book", "An Author", "", "", dur, 1<<30), "}") +
+		`,"chapters":` + chapters(dur, 8) + `}`
+}
+
 func cover(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/items/"), "/cover")
 	id = strings.TrimSuffix(strings.TrimPrefix(id, "/api/authors/"), "/image")
@@ -129,8 +142,11 @@ func main() {
 		case p == "/api/libraries/lib1/items":
 			fmt.Fprintf(w, `{"results":[%s],"total":6,"page":0}`, join(books()))
 		case p == "/api/libraries/lib1/series":
-			fmt.Fprint(w, `{"results":[{"id":"ser_1","name":"Sword of Truth","totalDuration":75600,`+
-				`"books":[`+join(books()[:2])+`]}],"total":1,"page":0,"numPages":1}`)
+			fmt.Fprint(w, `{"results":[`+
+				`{"id":"ser_1","name":"Sword of Truth","numBooks":2,"totalDuration":75600,`+
+				`"books":[`+join(books()[:2])+`]},`+
+				`{"id":"ser_2","name":"The Long Earth","numBooks":1,"totalDuration":25200,`+
+				`"books":[`+books()[2]+`]}],"total":2,"page":0,"numPages":1}`)
 		case p == "/api/libraries/lib1/authors":
 			fmt.Fprint(w, `{"authors":[{"id":"auth_Good","name":"Terry Goodkind","numBooks":2},`+
 				`{"id":"auth_Roth","name":"Patrick Rothfuss","numBooks":1},`+
@@ -139,14 +155,18 @@ func main() {
 			fmt.Fprint(w, `{"book":[{"libraryItem":`+books()[0]+`,"matchKey":"title"}],`+
 				`"series":[{"series":{"id":"ser_1","name":"Sword of Truth","totalDuration":75600},"matchKey":"name"}],`+
 				`"tags":[],"narrators":[]}`)
-		case p == "/api/items/li_1":
-			fmt.Fprint(w, expandedItem())
-		case p == "/api/me/items-in-progress":
-			fmt.Fprint(w, `[{"libraryItem":`+books()[0]+`,"currentTime":12345.5,"progress":0.43},`+
-				`{"libraryItem":`+item("li_9", "Some Podcast", "Nobody", "", "", 1800, 1<<24, "")+
-				`,"currentTime":60,"progress":0.5}]`)
 		case strings.HasSuffix(p, "/cover") || strings.HasSuffix(p, "/image"):
 			cover(w, r)
+		case p == "/api/items/li_1":
+			fmt.Fprint(w, expandedItem())
+		case strings.HasPrefix(p, "/api/items/"):
+			id := strings.TrimPrefix(p, "/api/items/")
+			fmt.Fprint(w, expandedItemFor(id))
+		case p == "/api/me/items-in-progress":
+			fmt.Fprint(w, `[{"libraryItem":`+books()[0]+`,"currentTime":12345.5,"progress":0.43},`+
+				`{"libraryItem":{"id":"li_9","mediaType":"podcast","libraryId":"lib2",`+
+				`"media":{"metadata":{"title":"Some Podcast","authorName":"Nobody"},`+
+				`"duration":1800}},"currentTime":60,"progress":0.5}]`)
 		default:
 			log.Printf("  (unhandled)")
 			http.NotFound(w, r)
