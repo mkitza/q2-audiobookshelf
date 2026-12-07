@@ -78,9 +78,20 @@ func Login(ctx context.Context, server, username, password, agent string, timeou
 	return out, nil
 }
 
-// Authorize checks the token cheaply; the app calls it at start and after a token sign-in.
-func (c *Client) Authorize(ctx context.Context) error {
-	return c.do(ctx, "GET", "/api/authorize", nil, nil, nil)
+// AuthorizeResult is GET /api/authorize's reply, as far as the app reads it.
+type AuthorizeResult struct {
+	User struct {
+		ID       string `json:"id"`
+		Username string `json:"username"`
+	} `json:"user"`
+}
+
+// Authorize checks the token cheaply, returning the user it belongs to; the app calls it at start
+// and after a token sign-in.
+func (c *Client) Authorize(ctx context.Context) (AuthorizeResult, error) {
+	var out AuthorizeResult
+	err := c.do(ctx, "GET", "/api/authorize", nil, nil, &out)
+	return out, err
 }
 
 // Libraries lists the server's libraries.
