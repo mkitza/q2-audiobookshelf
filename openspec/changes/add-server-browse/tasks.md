@@ -2,9 +2,9 @@
 
 ## 1. abs client
 
-- [ ] 1.1 Create `internal/abs` with the HTTP plumbing (base URL, Bearer token, `?token=` for media URLs, User-Agent, Mozilla roots for https, plain http accepted) and verify a unit test asserts the Authorization header and User-Agent on every API request
-- [ ] 1.2 Implement login + authorize with the rate-limit rule (one retry after 5 s) against an httptest fake server covering ok / 401 / rate-limited, and verify the tests pass
-- [ ] 1.3 Implement libraries, library items (paging, sorts, progress filter with Base64-then-URL encoding, collapseseries), series, authors, search, item detail with `include=progress`, items-in-progress — with httptest fixtures that include unknown fields, and verify decoding ignores them (`minified=1` asserted on the wire)
+- [x] 1.1 Create `internal/abs` with the HTTP plumbing (base URL, Bearer token, `?token=` for media URLs, User-Agent, Mozilla roots for https, plain http accepted) and verify a unit test asserts the Authorization header and User-Agent on every API request
+- [x] 1.2 Implement login + authorize with the rate-limit rule (one retry after 5 s) against an httptest fake server covering ok / 401 / rate-limited, and verify the tests pass
+- [x] 1.3 Implement libraries, library items (paging, sorts, progress filter with Base64-then-URL encoding, collapseseries), series, authors, search, item detail with `include=progress`, items-in-progress — with httptest fixtures that include unknown fields, and verify decoding ignores them (`minified=1` asserted on the wire)
 - [ ] 1.4 Implement cover fetching (64 px, `format=jpeg`) writing whole files to the art cache keyed by FNV-1a of uri + tab + context, and verify an httptest asserts `format=jpeg` and a failure leaves the row plain (caller returns no art path)
 
 ## 2. Sign-in
