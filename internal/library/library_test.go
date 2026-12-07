@@ -3,6 +3,7 @@ package library
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"image"
@@ -10,6 +11,7 @@ import (
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -163,13 +165,14 @@ func openStore(t *testing.T, dir string, s *httptest.Server, token string) *Stor
 const agent2 = "q2-audiobookshelf/0.2.0 (test)"
 
 // TestStoreCache is the one-minute cache (task 3.5): a second ask within the window fetches
-// nothing, one after it fetches again.
+// nothing, one after it fetches again — and a view change drops the items' cache.
 func TestStoreCache(t *testing.T) {
 	count := 0
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		count++
-		fmt.Fprintf(w, `{"results":[{"id":"li_%d","mediaType":"book","media":{"metadata":{"title":"Book %d"}}}]}`,
-			(count-1)*50+1, count)
+		page := r.URL.Query().Get("page")
+		fmt.Fprintf(w, `{"results":[{"id":"li_p%s_%d","mediaType":"book","media":{"metadata":{"title":"Book %s-%d"}}}]}`,
+			page, count, page, count)
 	}))
 	defer s.Close()
 	dir := t.TempDir()
@@ -178,7 +181,7 @@ func TestStoreCache(t *testing.T) {
 	ctx := context.Background()
 
 	for i := 0; i < 3; i++ {
-		items, err := st.Library(ctx, "", "", 0, 10)
+		items, err := st.LibraryPage(ctx, 0)
 		if err != nil || len(items) != 1 {
 			t.Fatalf("ask %d: %v %v", i, items, err)
 		}
@@ -187,22 +190,29 @@ func TestStoreCache(t *testing.T) {
 		t.Fatalf("the window saw %d fetches, want 1", count)
 	}
 	time.Sleep(60 * time.Millisecond)
-	if _, err := st.Library(ctx, "", "", 0, 10); err != nil {
+	if _, err := st.LibraryPage(ctx, 0); err != nil {
 		t.Fatal(err)
 	}
 	if count != 2 {
 		t.Fatalf("after the window: %d fetches, want 2", count)
 	}
+	// a view change drops the items' cache: the next ask refetches at once
+	st.SetLibraryView(abs.SortTitle, "")
+	if items, err := st.LibraryPage(ctx, 0); err != nil || len(items) != 1 || items[0].ID != "li_p0_3" {
+		t.Fatalf("after the view change: %v %v", items, err)
+	}
+	if count != 3 {
+		t.Fatalf("the view change left %d fetches, want 3", count)
+	}
 }
 
-// TestLibraryWindows is the offset assembly: the first window shows 47 of the server page's 50
-// (three lead rows take the rest), and the next picks up at 47 — nothing lost.
-func TestLibraryWindows(t *testing.T) {
-	var pages []int
+// TestLibraryPages is the page shape: one server page of 50 as asked, series folded by the
+// server's answer, the sort and filter on the wire.
+func TestLibraryPages(t *testing.T) {
+	var last string
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		last = r.URL.RawQuery
 		page, _ := atoi(r.URL.Query().Get("page"))
-		pages = append(pages, page)
-		// page 0: 50 books; page 1: 3 (the end of the list)
 		n := 50
 		if page == 1 {
 			n = 3
@@ -221,32 +231,34 @@ func TestLibraryWindows(t *testing.T) {
 	st := openStore(t, dir, s, "jwt")
 	ctx := context.Background()
 
-	first, err := st.Library(ctx, "", "", 0, 47)
-	if err != nil || len(first) != 47 {
-		t.Fatalf("first window: %d items, %v", len(first), err)
+	first, err := st.LibraryPage(ctx, 0)
+	if err != nil || len(first) != 50 {
+		t.Fatalf("page 0: %d items, %v", len(first), err)
 	}
-	if first[0].ID != "li_0_0" || first[46].ID != "li_0_46" {
-		t.Errorf("first window ends: %q", first[46].ID)
+	if first[0].ID != "li_0_0" {
+		t.Errorf("page 0 starts: %q", first[0].ID)
 	}
-	next, err := st.Library(ctx, "", "", 47, 50)
-	if err != nil || len(next) != 6 { // 47-49 of page 0, then page 1's three: the list's end
-		t.Fatalf("second window: %d items, %v", len(next), err)
+	next, err := st.LibraryPage(ctx, 1)
+	if err != nil || len(next) != 3 || next[2].ID != "li_1_2" {
+		t.Fatalf("page 1: %d items, %v", len(next), err)
 	}
-	if next[0].ID != "li_0_47" || next[5].ID != "li_1_2" { // item 47, never lost
-		t.Errorf("second window: %q … %q", next[0].ID, next[5].ID)
+	// the view is on the wire, and a fresh view refetches page 0
+	st.SetLibraryView(abs.SortYear, abs.ProgressFilter("finished"))
+	if _, err := st.LibraryPage(ctx, 0); err != nil {
+		t.Fatal(err)
 	}
-	// the end: nothing at all past 53, and More… says so
-	tail, err := st.Library(ctx, "", "", 97, 50)
-	if err != nil || len(tail) != 0 {
-		t.Fatalf("tail: %d items, %v", len(tail), err)
-	}
-	if st.MoreLibrary(ctx, "", "", 97) {
-		t.Errorf("More past the end")
-	}
-	if !st.MoreLibrary(ctx, "", "", 47) {
-		t.Errorf("no More while the list goes on")
+	for _, want := range []string{"sort=media.metadata.publishedYear", "desc=1", "collapseseries=1",
+		"filter=progress." + urlQueryEscape(b64("finished")), "page=0", "minified=1"} {
+		if !strings.Contains(last, want) {
+			t.Errorf("query %q lacks %q", last, want)
+		}
 	}
 }
+
+func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+// urlQueryEscape is what the wire carries: url.Values.Encode escapes the base64's = and +.
+func urlQueryEscape(s string) string { return url.QueryEscape(s) }
 
 // TestSeriesBooks finds a series' books from the cached series list.
 func TestSeriesBooks(t *testing.T) {
@@ -271,7 +283,8 @@ func TestSeriesBooks(t *testing.T) {
 }
 
 // TestStates covers the start-up check's outcomes: ok, 401 signing out, a network error leaving
-// the sections usable (task 2.5's store half).
+// the sections usable (task 2.5's store half). Each phase opens its own store: a 401 leaves the
+// client cleared (the sign-in page is next), and Open rebuilds one from the credentials file.
 func TestStates(t *testing.T) {
 	mode := ""
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -286,24 +299,35 @@ func TestStates(t *testing.T) {
 	}))
 	defer s.Close()
 	dir := t.TempDir()
-	st := openStore(t, dir, s, "jwt")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
+	st := openStore(t, dir, s, "jwt")
 	st.Check(ctx)
 	if state, _ := st.State(); state != StateOK {
 		t.Fatalf("state %q", state)
+	}
+	if !st.SignedIn() {
+		t.Fatal("not signed in after a good check")
 	}
 	mode = "401"
 	st.Check(ctx)
 	if state, _ := st.State(); state != StateOut {
 		t.Fatalf("401: state %q", state)
 	}
+	if st.SignedIn() {
+		t.Fatal("still signed in after the token died")
+	}
+	// the credentials file stayed, so a re-open rebuilds the client for the next check
 	mode = "down"
+	st = openStore(t, dir, s, "jwt")
 	st.Check(ctx)
 	state, reason := st.State()
 	if state != StateUnreach || reason == "" {
 		t.Fatalf("down: state %q reason %q", state, reason)
+	}
+	if !st.SignedIn() {
+		t.Fatal("an unreachable server must not sign the user out")
 	}
 }
 

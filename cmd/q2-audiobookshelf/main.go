@@ -1,13 +1,10 @@
 // q2-audiobookshelf is a Q2 Pod card app (contrib/shanlingq2/README): audiobooks from an
 // Audiobookshelf server on the Shanling Q2. It runs from the card's .audiobookshelf folder (copied
 // to /tmp first, so the card is never kept busy) and draws the Q2's page over Q2SPOT/1.
-//
-// This is the skeleton (milestone 0.1): the card-app identity, lifecycle and Q2SPOT server every
-// later change builds on, with one static page. Sign-in, browsing, downloads and playback arrive
-// with the changes that follow.
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"log"
@@ -16,19 +13,24 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"q2-audiobookshelf/internal/library"
 	"q2-audiobookshelf/internal/q2"
 	"q2-audiobookshelf/internal/q2spot"
 )
 
-const version = "q2-v0.1.0"
+const version = "q2-v0.2.0"
 
-// settings is .audiobookshelf/config.json. Later changes hold the phone page's key and PIN, the
-// relay's port and the settings rows here; the skeleton keeps the file's shape with the idle time
-// alone, so the file a 0.1 install writes stays readable by what follows.
+// The store's HTTP timeout. A Q2SPOT reply is due within the firmware's 15 s (q2spot.Timeout), so
+// one server ask fits comfortably and a list's whole reply is fetched pages ahead where needed.
+const httpTimeout = 8 * time.Second
+
+// settings is .audiobookshelf/config.json. Later changes hold the relay's port and the settings
+// rows here; the file a 0.1 install wrote stays readable by what follows.
 type settings struct {
 	IdleMinutes int `json:"idle_minutes"` // stop by itself after this long unused (0: never)
 }
@@ -38,14 +40,21 @@ type options struct {
 }
 
 type app struct {
-	opts  options
-	state *q2.State
+	opts   options
+	state  *q2.State
+	store  *library.Store
+	signin *signin
+	art    *library.Art
 
-	mu   sync.Mutex
-	set  settings
-	used time.Time // the Q2's page, last
-	quit chan struct{}
-	once sync.Once
+	mu                                           sync.Mutex
+	set                                          settings
+	used                                         time.Time // the Q2's page or the phone page, last
+	lastMenu                                     time.Time // the root's last fetch, for the QR-page-left gap
+	draftServer, draftUser, draftPass, draftNote string    // the Type It Here draft
+	lastQuery                                    string    // the search box's last term, its next prefill
+	httpNote                                     bool      // signed in over http: the sections' once banner
+	quit                                         chan struct{}
+	once                                         sync.Once
 }
 
 func main() {
@@ -96,6 +105,15 @@ func start(o options) (*app, error) {
 	a := &app{opts: o, state: &q2.State{Path: o.statusFile}, used: time.Now(),
 		quit: make(chan struct{})}
 	a.set = loadSettings(o.dir)
+	a.signin = &signin{a: a}
+	store, err := library.Open(o.dir, agent(), httpTimeout)
+	if err != nil {
+		return nil, err
+	}
+	a.store = store
+	if a.art, err = library.NewArt("/tmp/q2-audiobookshelf.art", 1<<20); err != nil {
+		log.Printf("art cache: %v", err)
+	}
 	go func() {
 		if err := q2spot.Serve(o.browse, a.device); err != nil {
 			log.Printf("browse socket: %v", err)
@@ -109,13 +127,19 @@ func start(o options) (*app, error) {
 		log.Printf("control socket: %v", err)
 	}
 	a.writeState()
-	log.Printf("%s: skeleton, idle %d min", version, a.set.IdleMinutes)
+	log.Printf("%s started, idle %d min", version, a.set.IdleMinutes)
+	// The stored token is checked in the background while the page already serves (the spec's
+	// start-up authorization): a 401 signs out at the next look at the menu.
+	go a.store.Check(context.Background())
 	return a, nil
 }
 
 func (a *app) shutdown() { a.once.Do(func() { close(a.quit) }) }
 
-// touch notes a use: the Q2's page, or later the phone's. Any socket activity resets the idle clock.
+// agent is the HTTP User-Agent every server request carries.
+func agent() string { return "q2-audiobookshelf/" + strings.TrimPrefix(version, "q2-v") }
+
+// touch notes a use: the Q2's page, the phone page. Any socket activity resets the idle clock.
 func (a *app) touch() {
 	a.mu.Lock()
 	a.used = time.Now()
@@ -131,10 +155,9 @@ func idleExit(used, now time.Time, idleMinutes int, working bool) bool {
 	return now.Sub(used) > time.Duration(idleMinutes)*time.Minute
 }
 
-// working is whether something runs that standby would break. The skeleton has none of it: no
-// download runs and nothing streams; later changes extend this (an active download, a relay
-// stream) and set hold in writeState to match.
-func (a *app) working() bool { return false }
+// working is whether something runs that standby would break. While the phone sign-in page
+// listens, standby must wait for it; later changes add an active download and a relay stream.
+func (a *app) working() bool { return a.signin.active() }
 
 // run writes the status file every second and stops by itself once unused for IdleMinutes with
 // nothing that would be broken.
@@ -162,10 +185,18 @@ func (a *app) run() {
 	}
 }
 
-// writeState is what Q2 Pod reads. The skeleton holds standby off never and offers no QR page
-// contents yet; sign-in (0.2) writes addr, pin, qr and qrsize here.
+// writeState is what Q2 Pod reads: hold (standby off while the sign-in page listens), the
+// version, and, while the phone page is open, its QR page's fields (addr, pin, note, qr, qrsize).
+// The firmware reads the first 1536 bytes, which a 29-module code's 232 hex digits fit well inside.
 func (a *app) writeState() {
-	a.state.Write(map[string]string{"hold": "0", "version": version})
+	kv := map[string]string{"hold": "0", "version": version}
+	if a.working() {
+		kv["hold"] = "1"
+	}
+	for k, v := range a.signin.keys() {
+		kv[k] = v
+	}
+	a.state.Write(kv)
 }
 
 // hostOnly is a URL as the log may name it: the host alone. Audiobookshelf media URLs carry the

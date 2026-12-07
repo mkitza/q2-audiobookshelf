@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 // Art is the cover cache beside the Q2's rows (Q2 Pod's "art" word): one JPEG file per row at
@@ -152,4 +153,96 @@ func (a *Art) Have(key string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.have[key]
+}
+
+// Missed reports whether a key's fetch failed this run, so the row stays plain.
+func (a *Art) Missed(key string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.miss[key]
+}
+
+// Ensure puts covers in place for every key in want (key → its fetch), fetching the missing ones
+// at once with a few workers and waiting at most budget for them; a fetch still running when the
+// budget is up keeps going, and its file is there for the next ask. It reports how many of want's
+// keys have a file now.
+func (a *Art) Ensure(want map[string]func() ([]byte, error), budget time.Duration) int {
+	type job struct {
+		key   string
+		fetch func() ([]byte, error)
+	}
+	var jobs []job
+	a.mu.Lock()
+	for k, f := range want {
+		if !a.have[k] && !a.miss[k] {
+			jobs = append(jobs, job{k, f})
+		}
+	}
+	a.mu.Unlock()
+	if len(jobs) == 0 {
+		return len(want)
+	}
+	const workers = 8
+	n := workers
+	if len(jobs) < n {
+		n = len(jobs)
+	}
+	next := make(chan job)
+	var wg sync.WaitGroup
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range next {
+				b, err := j.fetch()
+				if err == nil {
+					err = checkImage(b)
+				}
+				if err == nil {
+					err = writeWhole(a.File(j.key), b)
+				}
+				if err != nil {
+					a.mu.Lock()
+					a.miss[j.key] = true
+					a.mu.Unlock()
+					continue
+				}
+				a.keep(j.key, int64(len(b)))
+			}
+		}()
+	}
+	fed := make(chan struct{})
+	go func() {
+		defer close(fed)
+		for _, j := range jobs {
+			next <- j
+		}
+		close(next)
+	}()
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	if budget > 0 {
+		// the reply waits this long at most; a fetch still running keeps going, its cover there
+		// for the next time the list is drawn
+		t := time.NewTimer(budget)
+		select {
+		case <-done:
+			t.Stop()
+		case <-t.C:
+		}
+	} else {
+		<-done
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	have := 0
+	for k := range want {
+		if a.have[k] {
+			have++
+		}
+	}
+	return have
 }

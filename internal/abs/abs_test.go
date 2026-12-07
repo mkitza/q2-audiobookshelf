@@ -84,12 +84,26 @@ func TestNew(t *testing.T) {
 			t.Errorf("New(%q): %v", addr, err)
 		}
 	}
-	for _, addr := range []string{"ftp://x", "abs.example.com", "", "https://"} {
+	for _, addr := range []string{"ftp://x", "", "https://"} {
 		if _, err := New(addr, "t", agent, time.Second); err == nil {
 			t.Errorf("New(%q) was accepted", addr)
 		}
 	}
-	c, _ := New("https://host.example/abs/", "t", agent, time.Second)
+	// scheme-less addresses are http: the T9 box makes typing a scheme a chore, and a home server
+	// is nearly always plain http
+	c, _ := New("10.0.0.5:13378", "t", agent, time.Second)
+	if c == nil || !c.Plain() || c.base != "http://10.0.0.5:13378" {
+		t.Errorf("scheme-less: %+v", c)
+	}
+	c, _ = New("abs.example.com", "t", agent, time.Second)
+	if c == nil || !c.Plain() || c.base != "http://abs.example.com" {
+		t.Errorf("bare host: %+v", c)
+	}
+	c, _ = New("host.example/abs", "t", agent, time.Second)
+	if c == nil || c.base != "http://host.example/abs" {
+		t.Errorf("bare host and path: %+v", c)
+	}
+	c, _ = New("https://host.example/abs/", "t", agent, time.Second)
 	if c.base != "https://host.example/abs" {
 		t.Errorf("base %q", c.base)
 	}

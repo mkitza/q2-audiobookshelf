@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in — Audiobookshelf on the Q2</title>
+<style>
+:root { --bg: #f4f5f7; --panel: #fff; --line: #dfe2e7; --text: #16191d; --muted: #646b75;
+  --accent: #7a4a00; --accent-ink: #fff; --bad: #c62f3a; --warn-bg: #fdf3d7; --warn-line: #e0c26a; }
+@media (prefers-color-scheme: dark) { :root {
+  --bg: #0f1215; --panel: #171b20; --line: #2a3138; --text: #e9edf1; --muted: #98a2ad;
+  --accent: #f0a73a; --accent-ink: #1d1200; --bad: #ff6b74; --warn-bg: #332a12; --warn-line: #6b5a20; } }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-text-size-adjust: 100%; }
+main { max-width: 440px; margin: 0 auto; padding: calc(20px + env(safe-area-inset-top)) 16px 48px; }
+h1 { font-size: 19px; margin: 0 0 4px; }
+p.lead { color: var(--muted); margin: 0 0 16px; font-size: 13.5px; }
+form, .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin: 0 0 14px; }
+label { display: block; font-size: 13px; font-weight: 600; margin: 12px 0 4px; }
+label:first-of-type { margin-top: 0; }
+input { width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line);
+  border-radius: 8px; padding: 9px 10px; }
+input:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
+button { width: 100%; font: inherit; font-weight: 600; color: var(--accent-ink); background: var(--accent);
+  border: 0; border-radius: 8px; padding: 10px 12px; margin-top: 14px; cursor: pointer; }
+button.sec { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+button[disabled] { opacity: .6; }
+.or { text-align: center; color: var(--muted); font-size: 12.5px; margin: 2px 0 12px; }
+.note { font-size: 12.5px; color: var(--muted); margin: 8px 0 0; }
+.warn { font-size: 12.5px; color: var(--text); background: var(--warn-bg); border: 1px solid var(--warn-line);
+  border-radius: 8px; padding: 8px 10px; margin: 12px 0 0; }
+#result { min-height: 1.2em; font-size: 13.5px; margin: 0 0 12px; }
+#result.bad { color: var(--bad); font-weight: 600; }
+#result.good { color: var(--text); font-weight: 600; }
+body[data-auth="0"] .needauth { display: none; }
+body[data-auth="1"] .nopin { display: none; }
+</style>
+</head>
+<body data-auth="1">
+<main>
+<h1>Sign in to Audiobookshelf</h1>
+<p class="lead">The server on your computer or network, for the audiobooks app on your Shanling Q2.</p>
+
+<form class="nopin" id="pinform">
+  <label for="pin">PIN on the Q2's screen</label>
+  <input id="pin" name="pin" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">
+  <button type="submit">Continue</button>
+  <p class="note">Scan the QR code on the Q2 instead and this step is skipped.</p>
+</form>
+
+<form class="needauth" id="signinform">
+  <div id="result" role="status"></div>
+  <label for="server">Server address</label>
+  <input id="server" name="server" inputmode="url" autocomplete="url"
+         placeholder="https://abs.example.com" spellcheck="false">
+  <p class="warn">An <b>http://</b> address sends your password unencrypted across the network.
+     Prefer <b>https://</b>, or sign in with an API token below.</p>
+
+  <label for="token" style="margin-top:16px">API token — recommended</label>
+  <input id="token" name="token" autocomplete="off" spellcheck="false"
+         placeholder="From the server: user icon → API Token">
+  <button type="submit" id="tokbtn" value="token">Sign in with token</button>
+  <p class="or">— or —</p>
+  <label for="user">Username</label>
+  <input id="user" name="user" autocomplete="username" autocapitalize="none">
+  <label for="password">Password</label>
+  <input id="password" name="password" type="password" autocomplete="current-password">
+  <button type="submit" id="pwbtn" value="password" class="sec">Sign in with password</button>
+</form>
+</main>
+<script>
+var $ = function (id) { return document.getElementById(id); };
+function post(path, body) {
+  return fetch(path, { method: "POST", headers: { "X-Q2": "1", "Content-Type": "application/json" },
+    body: JSON.stringify(body) }).then(function (r) { return r.json(); });
+}
+if ($("pinform")) {
+  $("pinform").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var b = $("pinform").querySelector("button"); b.disabled = true;
+    post("/api/pin", { PIN: $("pin").value }).then(function (r) {
+      if (r.ok) { location.replace("/"); } else {
+        b.disabled = false; alert(r.error || "That is not the PIN on the Q2's screen."); }
+    }, function () { b.disabled = false; alert("The Q2 did not answer."); });
+  });
+}
+if ($("signinform")) {
+  $("signinform").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var token = $("token").value.trim(), server = $("server").value.trim();
+    var res = $("result"); res.className = ""; res.textContent = "Signing in…";
+    var b = ev.submitter || $("tokbtn"); b.disabled = true;
+    post("/api/signin", { Server: server, Token: token, User: $("user").value,
+      Password: $("password").value }).then(function (r) {
+      b.disabled = false;
+      res.className = r.ok ? "good" : "bad";
+      res.textContent = r.message || (r.ok ? "Signed in." : "The sign-in failed.");
+      if (r.ok) { $("password").value = ""; }
+    }, function () { b.disabled = false; res.className = "bad"; res.textContent = "The Q2 did not answer."; });
+  });
+}
+</script>
+</body>
+</html>

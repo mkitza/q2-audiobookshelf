@@ -44,7 +44,14 @@ type Client struct {
 // the bundled Mozilla roots; http:// is accepted plainly — a LAN-only, self-hosted server is this
 // app's point — and the caller warns about it where the user types the address.
 func New(server, token, agent string, timeout time.Duration) (*Client, error) {
-	u, err := url.Parse(strings.TrimSpace(server))
+	server = strings.TrimSpace(server)
+	if u, err := url.Parse(server); err != nil || (u.Host == "" && u.Scheme == "") {
+		// scheme-less ("10.0.0.5:13378", "abs.example.com"): the Q2's T9 box makes typing a
+		// scheme a chore, and a home server is nearly always plain http — so bare means http.
+		// One behind https must type its scheme out.
+		server = "http://" + server
+	}
+	u, err := url.Parse(server)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, ErrBadServer
 	}

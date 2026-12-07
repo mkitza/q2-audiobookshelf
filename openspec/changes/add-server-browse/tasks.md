@@ -9,25 +9,25 @@
 
 ## 2. Sign-in
 
-- [ ] 2.1 Wire the first-run sign-in page: remote row → QR page via the copied `.state` machinery (hold=1, addr, pin), and verify the QR renders and the phone page is served only while the page is open
-- [ ] 2.2 Build the phone page (server URL, username, password **or** API token first, plain-http warning, POSTs to the app) and verify an httptest round-trips a form post into a successful `POST /login`
-- [ ] 2.3 Build the Type It Here path (three `field` rows within the 64-byte rule) and verify a scripted flow signs in without the phone page
-- [ ] 2.4 Write `credentials` atomically with server/token/username/userId/libraryId/libraryName and verify a restart picks it up and skips sign-in
-- [ ] 2.5 Implement start-up `GET /api/authorize`: 401 → sign-in page with "Signed out: log in again"; network error → local sections stay usable — verify both against the fake server
+- [x] 2.1 Wire the first-run sign-in page: remote row → QR page via the copied `.state` machinery (hold=1, addr, pin), and verify the QR renders and the phone page is served only while the page is open
+- [x] 2.2 Build the phone page (server URL, username, password **or** API token first, plain-http warning, POSTs to the app) and verify an httptest round-trips a form post into a successful `POST /login`
+- [x] 2.3 Build the Type It Here path (three `field` rows within the 64-byte rule) and verify a scripted flow signs in without the phone page
+- [x] 2.4 Write `credentials` atomically with server/token/username/userId/libraryId/libraryName and verify a restart picks it up and skips sign-in
+- [x] 2.5 Implement start-up `GET /api/authorize`: 401 → sign-in page with "Signed out: log in again"; network error → local sections stay usable — verify both against the fake server
 
 ## 3. Browse sections
 
-- [ ] 3.1 Implement the sections reply with Continue / Library / Series / Authors, each starting with a search row, and verify the reply shape against the firmware's documented sections format
-- [ ] 3.2 Implement the Library section: paged items with `pages` message, More… after 10 pages, sort row (Recently Added / By Title / By Year), filter row (All / In Progress / Finished / Not Started) — verify each sort/filter produces the expected query against the fake server
-- [ ] 3.3 Implement Series (paged; series page lists books in server order) and Authors (name-sorted, client-paged via `page` rows, author press → author filter listing) and verify paging behavior with fixture data
-- [ ] 3.4 Implement Continue from items-in-progress with podcast results filtered out and the `Author · 43% · at 3:12:45` detail line — verify with a fixture including a podcast item
-- [ ] 3.5 Add the one-minute in-memory cache in the worker layer and verify a test observes no second fetch within the window and a fresh fetch after it
-- [ ] 3.6 Implement covers on rows (book, series-first-book, author image) and verify a fake-server run shows art paths in row replies and plain rows on failure
+- [x] 3.1 Implement the sections reply with Continue / Library / Series / Authors, each starting with a search row, and verify the reply shape against the firmware's documented sections format
+- [x] 3.2 Implement the Library section: paged items with `pages` message, More… after 10 pages, sort row (Recently Added / By Title / By Year), filter row (All / In Progress / Finished / Not Started) — verify each sort/filter produces the expected query against the fake server
+- [x] 3.3 Implement Series (paged; series page lists books in server order) and Authors (name-sorted, client-paged via `page` rows, author press → author filter listing) and verify paging behavior with fixture data
+- [x] 3.4 Implement Continue from items-in-progress with podcast results filtered out and the `Author · 43% · at 3:12:45` detail line — verify with a fixture including a podcast item
+- [x] 3.5 Add the one-minute in-memory cache in the worker layer and verify a test observes no second fetch within the window and a fresh fetch after it
+- [x] 3.6 Implement covers on rows (book, series-first-book, author image) and verify a fake-server run shows art paths in row replies and plain rows on failure
 
 ## 4. Book detail and search
 
-- [ ] 4.1 Implement the read-only book page (metadata rows, duration/size, user progress, Chapters list rows, series and author links) and verify pressing a Library row lands on it with data from one item fetch
-- [ ] 4.2 Implement search (T9 box → `/api/libraries/:id/search`, book rows with matchKey detail, series rows after, offline message, `fieldtext` prefill) and verify each with fixture responses
+- [x] 4.1 Implement the read-only book page (metadata rows, duration/size, user progress, Chapters list rows, series and author links) and verify pressing a Library row lands on it with data from one item fetch
+- [x] 4.2 Implement search (T9 box → `/api/libraries/:id/search`, book rows with matchKey detail, series rows after, offline message, `fieldtext` prefill) and verify each with fixture responses
 
 ## 5. On-device check
 

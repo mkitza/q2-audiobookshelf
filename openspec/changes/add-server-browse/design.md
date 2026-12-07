@@ -33,7 +33,26 @@ PLAN §3; the docs are officially stale, which drives the defensive-parsing rule
   ever passing through a Q2 `field` row.
 - **http accepted with a warning** — divergence from q2-subsonic's refusal. A LAN-only,
   self-hosted audiobook server is the app's whole point; refusing http locks most of them out.
-  The token alternative is offered first in the phone page as the safer default.
+  The token alternative is offered first in the phone page as the safer default. The warning
+  appears three ways, all driven by one `typedPlain(server)` helper: a static line on the phone
+  page, an info row on the sign-in page while an http (or scheme-less) address is typed, and a
+  once-only banner row on the sections root after signing in over http — dismissed by the first
+  step into a section, not nagged after.
+- **Scheme-less server addresses default to http.** `abs.New("10.0.0.5:13378")` is
+  `http://10.0.0.5:13378`: the Q2's T9 box makes typing `https://` a chore, and a home server is
+  nearly always plain http. One behind https must type its scheme out, which the sign-in page's
+  warning row makes visible (no warning → https).
+- **The phone page listens only while the QR page is open.** The firmware sends no word when the
+  QR page opens or closes, so the app starts the listener when the "Sign In from Your Phone" row
+  is pressed (the row turns `remote`, which opens the QR page; a second press reopens it) and
+  stops it at the first `menu` request arriving more than 5 s after the previous one — the 2 s
+  `refresh` coming back once the QR page was left (the q2-subsonic pattern). Known trade-off: a
+  user who opens and leaves the QR page within ~4 s keeps the page serving until the 10-min
+  timeout; accepted, as it mirrors q2-subsonic and the page is PIN-gated.
+- **The app's `q2app` runs `qr=0`, not `qr=1`.** With `qr=1` the firmware's `pg.code = qr &&
+  a->qr` (addon.c) auto-opens the QR page at every launch — before the user has asked for it —
+  which conflicts with the press-to-open flow above. q2-podcasts and q2-subsonic both run `qr=0`;
+  the card copy's lines match.
 - **Sections fetched fresh; one-minute in-memory cache.** The cache lives in the worker layer
   (the Q2SPOT handler stays non-blocking), keyed by (endpoint, params). No disk cache in this
   change — `books.json` arrives with the sync engine that has a reason to persist manifests.

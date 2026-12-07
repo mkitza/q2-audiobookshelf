@@ -11,6 +11,10 @@ import (
 	"time"
 )
 
+// PageLimit is how many items one server page of Items holds, and the app's own "full page" test
+// for whether a list goes on.
+func PageLimit() int { return pageLimit }
+
 // Sorts and filters, as the Library section offers them. The names are the app's own UI keys;
 // the query values are ABS's.
 const (
@@ -19,9 +23,9 @@ const (
 	SortYear  = "year"
 
 	FilterAll        = ""
-	FilterInProgress = "inprogress"
+	FilterInProgress = "in-progress"
 	FilterFinished   = "finished"
-	FilterNotStarted = "notstarted"
+	FilterNotStarted = "not-started"
 
 	pageLimit = 50 // items a server page holds
 )
@@ -240,6 +244,12 @@ func (c *Client) Cover(ctx context.Context, itemID string) ([]byte, error) {
 // AuthorImage fetches an author's portrait, same rules as a cover.
 func (c *Client) AuthorImage(ctx context.Context, authorID string) ([]byte, error) {
 	return c.image(ctx, "/api/authors/"+esc(authorID)+"/image")
+}
+
+// SeriesImage is a series' cover: the server keeps its first book's, one file for the whole
+// series (server 2.6 up; an older one answers 404 and the row stays plain).
+func (c *Client) SeriesImage(ctx context.Context, seriesID string) ([]byte, error) {
+	return c.image(ctx, "/api/series/"+esc(seriesID)+"/image")
 }
 
 func (c *Client) image(ctx context.Context, path string) ([]byte, error) {

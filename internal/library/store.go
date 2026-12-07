@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +36,8 @@ type Store struct {
 	client *abs.Client // nil while signed out
 	state  string      // StateOK, StateOut or StateUnreach
 	reason string      // the unreachable state's words
+	sort   string      // the Library section's order: abs.SortAdded, SortTitle or SortYear
+	filter string      // the Library section's filter: a query value from abs's helpers, "" all
 	cache  map[string]cacheEntry
 }
 
@@ -88,7 +91,8 @@ func (s *Store) Client() *abs.Client {
 }
 
 // Check validates the stored token at start: 401 signs the user out (the sign-in page says so at
-// the next look), a network error leaves the local sections working and marks the server ones.
+// the next look; the credentials file stays, so the address prefills the retry), a network error
+// leaves the local sections working and marks the server ones unreachable.
 func (s *Store) Check(ctx context.Context) {
 	s.mu.Lock()
 	c := s.client
@@ -103,6 +107,7 @@ func (s *Store) Check(ctx context.Context) {
 	case err == nil:
 		s.state, s.reason = StateOK, ""
 	case errors.Is(err, abs.ErrAuth):
+		s.client = nil
 		s.state, s.reason = StateOut, ""
 	default:
 		s.state, s.reason = StateUnreach, err.Error()
@@ -197,7 +202,8 @@ func get[T any](s *Store, key string, fetch func() (T, error)) (T, error) {
 	return data, err
 }
 
-// Continue lists the user's in-progress books.
+// Continue lists the user's in-progress books, fetched fresh: the place the user is at is the
+// section's whole point (the other lists' minute of cache would show a stale one).
 func (s *Store) Continue(ctx context.Context) ([]abs.InProgress, error) {
 	c := s.Client()
 	if c == nil {
@@ -206,46 +212,48 @@ func (s *Store) Continue(ctx context.Context) ([]abs.InProgress, error) {
 	return c.ItemsInProgress(ctx, 25)
 }
 
-// Library returns the library's items from the from-th on, at most count of them, in the asked
-// order (sort: abs.SortAdded/Title/Year) and filter (a query value from abs's filter helpers,
-// "" for all). Series are folded (collapseseries=1). The server's pages of 50 are cached, so a
-// list's windows and a re-entered section read from memory.
-func (s *Store) Library(ctx context.Context, sort, filter string, from, count int) ([]abs.Item, error) {
+// SetLibraryView sets the Library section's sort (abs.SortAdded, SortTitle or SortYear) and
+// filter (a query value from abs's helpers, "" for all). Changing either clears the items' cache,
+// so the next page ask refetches from the first page.
+func (s *Store) SetLibraryView(sort, filter string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sort == s.sort && filter == s.filter {
+		return
+	}
+	s.sort, s.filter = sort, filter
+	for k := range s.cache {
+		if strings.HasPrefix(k, "items:") {
+			delete(s.cache, k)
+		}
+	}
+}
+
+// LibraryView is the Library section's sort and filter.
+func (s *Store) LibraryView() (string, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sort, s.filter
+}
+
+// LibraryPage is one server page (50 items) of the Library section's current view, series folded
+// (collapseseries=1), cached for the minute like the rest.
+func (s *Store) LibraryPage(ctx context.Context, page int) ([]abs.Item, error) {
 	c := s.Client()
 	if c == nil {
 		return nil, ErrNoCredentials
 	}
-	var out []abs.Item
-	for len(out) < count {
-		page := (from + len(out)) / pageLimit
-		items, err := get(s, "items:"+sort+":"+filter+":"+itoa(page), func() ([]abs.Item, error) {
-			return c.Items(ctx, s.Creds().LibraryID, abs.ItemsQuery{
-				Sort: sort, Filter: filter, Page: page, Collapse: true})
-		})
-		if err != nil {
-			return nil, err
-		}
-		start := (from + len(out)) % pageLimit
-		if start >= len(items) {
-			break // this page is spent and the next is empty
-		}
-		end := min(start+(count-len(out)), len(items))
-		out = append(out, items[start:end]...)
-		if len(items) < pageLimit {
-			break // the server's list ended
-		}
-	}
-	return out, nil
+	s.mu.Lock()
+	sort, filter, lib := s.sort, s.filter, s.creds.LibraryID
+	s.mu.Unlock()
+	return get(s, "items:"+sort+":"+filter+":"+itoa(page), func() ([]abs.Item, error) {
+		return c.Items(ctx, lib, abs.ItemsQuery{
+			Sort: sort, Filter: filter, Page: page, Collapse: true})
+	})
 }
 
-// MoreLibrary is whether the list goes on past index from (a More… row's business).
-func (s *Store) MoreLibrary(ctx context.Context, sort, filter string, from int) bool {
-	items, err := s.Library(ctx, sort, filter, from, 1)
-	return err == nil && len(items) > 0
-}
-
-// Series lists the library's series, one page.
-func (s *Store) Series(ctx context.Context, page int) (abs.SeriesList, error) {
+// SeriesPage is one server page of the library's series.
+func (s *Store) SeriesPage(ctx context.Context, page int) (abs.SeriesList, error) {
 	c := s.Client()
 	if c == nil {
 		return abs.SeriesList{}, ErrNoCredentials
@@ -253,6 +261,11 @@ func (s *Store) Series(ctx context.Context, page int) (abs.SeriesList, error) {
 	return get(s, "series:"+itoa(page), func() (abs.SeriesList, error) {
 		return c.Series(ctx, s.Creds().LibraryID, page)
 	})
+}
+
+// Series lists the library's series, one page. (SeriesPage's older name.)
+func (s *Store) Series(ctx context.Context, page int) (abs.SeriesList, error) {
+	return s.SeriesPage(ctx, page)
 }
 
 // SeriesBooks is one series' books in the server's order (sequence): the books the series list
@@ -334,6 +347,15 @@ func (s *Store) Cover(ctx context.Context, itemID string) ([]byte, error) {
 		return nil, ErrNoCredentials
 	}
 	return c.Cover(ctx, itemID)
+}
+
+// SeriesCover fetches a series' cover — its first book's — as 64 px JPEG bytes.
+func (s *Store) SeriesCover(ctx context.Context, seriesID string) ([]byte, error) {
+	c := s.Client()
+	if c == nil {
+		return nil, ErrNoCredentials
+	}
+	return c.SeriesImage(ctx, seriesID)
 }
 
 // AuthorImage fetches an author's portrait as 64 px JPEG bytes.
