@@ -21,10 +21,12 @@
 - [x] 3.4 Add the log (op + URL host only, 256 KB rotation) with a unit test covering a long-URL line asserting no token appears and that rotation truncates
 - [x] 3.5 Add the atomic write helper (temp + rename in the same directory) with a unit test that a failed write leaves the previous content intact
 
-## 4. Release
+## 4. Verification
 
 - [x] 4.1 Verify the zip installs on a Q2 via the emulator: the card's row opens the app, its menu page shows, and it closes cleanly with no firmware waits left running (see design.md "Emulator verification")
-- [ ] 4.2 Tag `audiobookshelf-v0.1.0` and publish the zip as a GitHub release — deferred until the project owner asks for it
+
+Releases wait for real hardware: everything is built and verified locally in the emulator until
+then (no tags, no GitHub releases).
 
 ## Workflow follow-up
 

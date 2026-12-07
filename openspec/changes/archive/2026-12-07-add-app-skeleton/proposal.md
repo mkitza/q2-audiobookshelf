@@ -28,7 +28,7 @@ process die cleanly — is proven before any server logic exists.
 - Logging to `.audiobookshelf/log.txt` (op, URL host only), rotated at 256 KB; atomic
   write-to-temp + rename for every card file.
 - `contrib/shanlingq2/` build scripts (build.sh, package.py, test_launcher.py) producing a
-  cross-compiled binary (CGO_ENABLED=0, GOARCH=mipsle, linux) and a version-tagged release zip.
+  cross-compiled binary (CGO_ENABLED=0, GOARCH=mipsle, linux) and a versioned zip artifact.
 
 ## Capabilities
 
@@ -46,5 +46,6 @@ process die cleanly — is proven before any server logic exists.
 
 - New Go module and packages in this repo; no firmware changes (every capability word used is
   already in `/tmp/q2-addon.caps`).
-- Release artifacts: `audiobookshelf.zip` per version tag (`audiobookshelf-v0.1.0` style).
+- Artifacts: `audiobookshelf.zip` built and verified locally in the emulator per version
+  (`audiobookshelf-v0.1.0-<sha>` style); tags and published releases wait for real hardware.
 - The q2-pod listing PR is explicitly *not* part of this change (lands at milestone 0.5).

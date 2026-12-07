@@ -1,12 +1,12 @@
-# Spec Delta
+# app-shell Specification
 
 ## Purpose
 
 Defines the card app's identity, install layout, and process lifecycle: how the app presents
 itself to Q2 Pod, how it starts and stops, how it serves pages over Q2SPOT/1, and how it is
-packaged and released. Every later capability runs inside this shell.
+packaged. Every later capability runs inside this shell.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Card app identity and install layout
 The app SHALL be packaged as a card folder named `.audiobookshelf/` carrying its `q2app`
@@ -93,16 +93,12 @@ real name (exFAT has no journal).
 - **WHEN** a write to a state file is interrupted (power, stop, card removal)
 - **THEN** the file under its real name is either the previous complete content or the new complete content, never a partial mix
 
-### Requirement: Release packaging
-The build SHALL cross-compile the binary (CGO_ENABLED=0, GOARCH=mipsle, linux) and package a
-release zip named `audiobookshelf.zip` whose files sit under `.audiobookshelf/`. Releases SHALL
-be published per version tag named `audiobookshelf-vX.Y.Z`; a fixed tag such as `latest` SHALL
-never be used, so an old install never reads it as an update.
+### Requirement: Packaging
+The build SHALL cross-compile the binary (CGO_ENABLED=0, GOARCH=mipsle, linux) and package a zip
+named `audiobookshelf.zip` whose files sit under `.audiobookshelf/`. Publishing — version tags or
+GitHub releases — SHALL wait for verified real hardware; until then the zip is a local build and
+emulator-test artifact.
 
 #### Scenario: Zip layout
-- **WHEN** the packaging script produces the release zip
+- **WHEN** the packaging script produces the zip
 - **THEN** unzipping yields `.audiobookshelf/` with the q2app, run, binary, and icons
-
-#### Scenario: Tag naming
-- **WHEN** a release is published
-- **THEN** its tag matches `audiobookshelf-v<semver>` and no fixed alias tag points at it
