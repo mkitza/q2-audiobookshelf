@@ -57,6 +57,7 @@ def main():
         print('run_emulator.py: booting without Emulator Wi-Fi'
               + ('' if a.no_internet else ' (no internet tool: slirp4netns?)'), file=sys.stderr)
     door = Door(runner, port=a.port, player=lambda screen: player(screen, 'Orange', backdrop=None))
+    door.file.chmod(0o644)  # a root run writes it 0600; the driving user reads it back
     print(f'agent door open: http://127.0.0.1:{door.port}  (token in {door.file})', flush=True)
     runner.load(a.firmware)  # the load runs on its own thread; poll() reports its progress
     try:
