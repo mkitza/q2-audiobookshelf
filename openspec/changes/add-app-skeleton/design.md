@@ -71,3 +71,34 @@ None — first code in the repo. Rollback is deleting the change; nothing extern
 ## Open Questions
 
 None.
+
+## Emulator verification (2026-12-07)
+
+Ran the 0.1 card folder on the q2-emulation firmware emulator (headless, agent door;
+`contrib/emulator/run_emulator.py`, card bind-mounted at `/tmp/opencode/q2sd`), driving it over
+the door's HTTP API (tap/wheel/key/screenshot). Verified against the real firmware:
+
+- Card detection: the `.audiobookshelf` folder lists on Streaming with both icons rendering.
+- Row press launches the app: pid file, `.bin` copy, `.run`, both sockets and the state file
+  appear in the box's `/tmp`; the app logs its start and answers `op menu` at once.
+- With `qr=1` the firmware opens its QR page over the menu on the first answer; with no `addr`
+  in the state (correct for 0.1) it reads "Connect the Q2 to Wi-Fi / Then come back here".
+  Return closes it and the skeleton's static menu page shows: title "Audiobookshelf", rows
+  "0.1.0 — An Audiobookshelf client, early build" and "Nothing to browse yet — Sign-in and your
+  library arrive next".
+- Q2SPOT/1 floor probed live from the host over `browse.sock`: `op stop` answers
+  `ok / Audiobookshelf off` and the app exits 0; the launcher loop then removes every `/tmp`
+  artifact (pid file, `.bin`, `.run`, both sockets, state file) — nothing left behind.
+- Streaming → Configuration → Stop Streaming Services (the user-facing stop) TERMs the loop:
+  the app logs `stopped`, exits, cleanup as above, and the firmware toasts "Streaming stopped".
+- Single instance: pressing the row again while running starts nothing new (one loop process,
+  one app process, one set of sockets).
+
+Emulator-only quirks observed (not app defects, worth knowing for future runs):
+
+- After a row press the firmware sometimes leaves key dispatch pointed at the page underneath
+  (the Streaming list), so Return/wheel do nothing on the QR or menu page until a standby cycle
+  (centre off/on) or a fresh centre-press launch re-anchors input. Taps always work.
+- A QR page opened while a previous page transition was still in flight kept ignoring Return
+  even after the standby cycle; a fresh launch recovered it. The app itself was unaffected both
+  times (its log, sockets and stop path all behaved).

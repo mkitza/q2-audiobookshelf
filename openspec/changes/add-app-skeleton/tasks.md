@@ -23,7 +23,8 @@
 
 ## 4. Release
 
-- [ ] 4.1 Tag `audiobookshelf-v0.1.0` style, publish the zip as a GitHub release, and verify the zip installs on a Q2 (or via the emulator) and the app's row opens and closes cleanly with no firmware waits left running
+- [x] 4.1 Verify the zip installs on a Q2 via the emulator: the card's row opens the app, its menu page shows, and it closes cleanly with no firmware waits left running (see design.md "Emulator verification")
+- [ ] 4.2 Tag `audiobookshelf-v0.1.0` and publish the zip as a GitHub release — deferred until the project owner asks for it
 
 ## Workflow follow-up
 
