@@ -16,7 +16,9 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	stdsync "sync"
 	"testing"
+	"time"
 
 	"q2-audiobookshelf/internal/library"
 	"q2-audiobookshelf/internal/q2spot"
@@ -28,11 +30,17 @@ type browseFke struct {
 	srv    *httptest.Server
 	covers map[string]int
 	Items  map[string]int // query -> asks, the Library/Series/Auth pages
+
+	mu     stdsync.Mutex
+	slow   map[string]int  // "/s/item/..." file → milliseconds to hold the answer
+	served []string        // the track files handed out, in order
+	marks  map[string]bool // PATCHed isFinished, per item
 }
 
 func newBrowseFke(t *testing.T) *browseFke {
 	t.Helper()
-	f := &browseFke{covers: map[string]int{}, Items: map[string]int{}}
+	f := &browseFke{covers: map[string]int{}, Items: map[string]int{},
+		slow: map[string]int{}, marks: map[string]bool{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
@@ -40,6 +48,13 @@ func newBrowseFke(t *testing.T) *browseFke {
 			w.Write([]byte(`{"user":{"id":"usr_9","username":"me","token":"jwt-1"}}`))
 		case p == "/api/authorize":
 			w.Write([]byte(`{"user":{"id":"usr_9","username":"me"}}`))
+		case strings.HasPrefix(p, "/api/me/progress/"):
+			f.mu.Lock()
+			f.marks[strings.TrimPrefix(p, "/api/me/progress/")] = r.Method == "PATCH"
+			f.mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		case strings.HasPrefix(p, "/s/item/"):
+			f.serveTrack(w, strings.TrimPrefix(p, "/s/item/"))
 		case p == "/api/libraries":
 			fmt.Fprint(w, `{"libraries":[{"id":"lib_b","name":"Audiobooks","mediaType":"book"}]}`)
 		case p == "/api/me/items-in-progress":
@@ -50,7 +65,9 @@ func newBrowseFke(t *testing.T) *browseFke {
 				`{"libraryItem":{"id":"li_9","mediaType":"podcast","media":{"metadata":` +
 				`{"title":"Some Show"}}},"currentTime":30,"progress":0.1}]}`))
 		case strings.HasSuffix(p, "/items"):
+			f.mu.Lock()
 			f.Items[r.URL.RawQuery]++
+			f.mu.Unlock()
 			f.items(w, r.URL.Query().Get("page"))
 		case strings.HasSuffix(p, "/series"):
 			f.series(w, r.URL.Query().Get("page"))
@@ -62,17 +79,23 @@ func newBrowseFke(t *testing.T) *browseFke {
 		case strings.HasSuffix(p, "/search"):
 			f.search(w, r.URL.Query().Get("q"))
 		case strings.HasPrefix(p, "/api/items/") && strings.HasSuffix(p, "/cover"):
+			f.mu.Lock()
 			f.covers[p]++
+			f.mu.Unlock()
 			if strings.Contains(p, "li_4") { // li_4's cover fails: the row stays plain
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
 			jpegRow(w)
 		case strings.HasPrefix(p, "/api/authors/") && strings.HasSuffix(p, "/image"):
+			f.mu.Lock()
 			f.covers[p]++
+			f.mu.Unlock()
 			jpegRow(w)
 		case strings.HasPrefix(p, "/api/series/") && strings.HasSuffix(p, "/image"):
+			f.mu.Lock()
 			f.covers[p]++
+			f.mu.Unlock()
 			jpegRow(w)
 		case strings.HasPrefix(p, "/api/items/"):
 			f.item(w, strings.TrimPrefix(p, "/api/items/"))
@@ -149,6 +172,46 @@ func (f *browseFke) search(w http.ResponseWriter, q string) {
 		`"matchKey":"series"}]}`)
 }
 
+// serveTrack is one track file's bytes, a deterministic pattern, with an optional hold per file
+// (the slow map) so a test can catch the queue mid-track. The engine checks the size only.
+func (f *browseFke) serveTrack(w http.ResponseWriter, file string) {
+	key := "/" + file
+	f.mu.Lock()
+	f.served = append(f.served, key)
+	slow := f.slow[key]
+	f.mu.Unlock()
+	if slow > 0 {
+		time.Sleep(time.Duration(slow) * time.Millisecond)
+	}
+	// the size the manifest promises for this file
+	size := int64(300000)
+	if strings.Contains(file, "t2") {
+		size = 310000
+	}
+	buf := make([]byte, 64<<10)
+	for i := range buf {
+		buf[i] = byte(i % 251)
+	}
+	w.Header().Set("Content-Type", "audio/mpeg")
+	for left := size; left > 0; {
+		n := int64(len(buf))
+		if left < n {
+			n = left
+		}
+		if _, err := w.Write(buf[:n]); err != nil {
+			return
+		}
+		left -= n
+	}
+}
+
+// servedTracks is the track files handed out so far, in order.
+func (f *browseFke) servedTracks() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{}, f.served...)
+}
+
 // item is one item expanded, with the user's progress and the chapters li_1 and li_2 carry.
 func (f *browseFke) item(w http.ResponseWriter, id string) {
 	w.Header().Set("Content-Type", "application/json")
@@ -173,10 +236,32 @@ func (f *browseFke) item(w http.ResponseWriter, id string) {
 		}
 		fmt.Fprint(w, `{"id":"li_2","mediaType":"book","media":{"duration":16500,"metadata":`+
 			`{"title":"Borges and Me"},"chapters":[`+strings.Join(chs, ",")+`]}}`)
+	case "li_8":
+		f.downloadable(w, id)
 	default:
 		fmt.Fprint(w, `{"id":"`+id+`","mediaType":"book","media":{"metadata":{`+
 			`"title":"A book"},"chapters":[]}}`)
 	}
+}
+
+// li_8 is the downloadable book: two small mp3 tracks with their sizes and urls, the shape a
+// real manifest carries (audioFiles naming each track's codec).
+func (f *browseFke) downloadable(w http.ResponseWriter, id string) {
+	fmt.Fprint(w, `{"id":"`+id+`","mediaType":"book","updatedAt":1733500000000,`+
+		`"media":{"duration":600,"size":610000,"metadata":{`+
+		`"title":"Small Gods","authorName":"Terry Pratchett"},`+
+		`"tracks":[`+
+		`{"index":1,"duration":300,"startOffset":0,"title":"Track 1",`+
+		`"contentUrl":"/s/item/`+id+`/t1.mp3",`+
+		`"metadata":{"filename":"t1.mp3","ext":".mp3","size":300000}},`+
+		`{"index":2,"duration":300,"startOffset":300,"title":"Track 2",`+
+		`"contentUrl":"/s/item/`+id+`/t2.mp3",`+
+		`"metadata":{"filename":"t2.mp3","ext":".mp3","size":310000}}],`+
+		`"audioFiles":[`+
+		`{"index":1,"filename":"t1.mp3","ext":".mp3","size":300000,"codec":"mp3",`+
+		`"mimeType":"audio/mpeg"},`+
+		`{"index":2,"filename":"t2.mp3","ext":".mp3","size":310000,"codec":"mp3",`+
+		`"mimeType":"audio/mpeg"}]}}`)
 }
 
 // signedApp is an app with credentials on the card pointing at fke, checked against it, so the
@@ -218,10 +303,10 @@ func TestSectionsReply(t *testing.T) {
 	fke := newBrowseFke(t)
 	a := signedApp(t, fke)
 	r := a.device(q2spot.Request{ID: "1", Op: "menu"})
-	if r.Message != "sections" || len(r.Rows) != 4 {
+	if r.Message != "sections" || len(r.Rows) != 6 {
 		t.Fatalf("root: %+v", r)
 	}
-	for i, want := range []string{"Continue", "Library", "Series", "Authors"} {
+	for i, want := range []string{"Continue", "Library", "Series", "Authors", "Downloaded", "Downloads"} {
 		row := r.Rows[i]
 		if row.Kind != "list" || row.URI != "menu" || row.Title != want ||
 			row.Context != strings.ToLower(want) {

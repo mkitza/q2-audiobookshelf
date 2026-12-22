@@ -81,6 +81,14 @@ func (s *Store) State() (string, string) {
 	return s.state, s.reason
 }
 
+// CanDownload is whether the signed-in user's server permissions allow downloads: the sign-in
+// stored the answer (an old credentials file without it: allowed).
+func (s *Store) CanDownload() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.creds.NoDownload
+}
+
 // Client is the signed-in client, nil when signed out. The Q2SPOT handler uses it for the calls
 // the store doesn't shape.
 func (s *Store) Client() *abs.Client {
@@ -120,8 +128,9 @@ func (s *Store) SignIn(ctx context.Context, server, username, password string) e
 	if err != nil {
 		return err
 	}
-	return s.finish(ctx, Credentials{Server: server, Token: lr.User.Token,
-		Username: lr.User.Username, UserID: lr.User.ID})
+	creds := Credentials{Server: server, Token: lr.User.Token,
+		Username: lr.User.Username, UserID: lr.User.ID, NoDownload: !lr.CanDownload()}
+	return s.finish(ctx, creds)
 }
 
 // SignInWithToken signs in with an API token, checked against the server first. It is the phone
@@ -135,8 +144,13 @@ func (s *Store) SignInWithToken(ctx context.Context, server, token string) error
 	if err != nil {
 		return err
 	}
+	// the download permission rides /api/me; an older server without it leaves the user allowed
+	noDL := false
+	if me, err := c.Me(ctx); err == nil && me.Perms.Download != nil {
+		noDL = !*me.Perms.Download
+	}
 	return s.finish(ctx, Credentials{Server: server, Token: token,
-		Username: ar.User.Username, UserID: ar.User.ID})
+		Username: ar.User.Username, UserID: ar.User.ID, NoDownload: noDL})
 }
 
 // finish picks the library, saves the credentials, and makes the client live.

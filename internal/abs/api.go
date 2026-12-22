@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 )
 
@@ -91,11 +93,23 @@ type AuthorizeResult struct {
 }
 
 // Authorize checks the token cheaply, returning the user it belongs to; the app calls it at start
-// and after a token sign-in.
+// and after a token sign-in. Servers since 2.26 — the JWT auth system — dropped /api/authorize:
+// their 404 falls back to /api/me, which has always answered and carries the same user fields.
 func (c *Client) Authorize(ctx context.Context) (AuthorizeResult, error) {
 	var out AuthorizeResult
 	err := c.do(ctx, "GET", "/api/authorize", nil, nil, &out)
-	return out, err
+	if err == nil {
+		return out, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return AuthorizeResult{}, err
+	}
+	me, err := c.Me(ctx)
+	if err != nil {
+		return AuthorizeResult{}, err
+	}
+	out.User.ID, out.User.Username = me.ID, me.Username
+	return out, nil
 }
 
 // Libraries lists the server's libraries.
@@ -219,12 +233,49 @@ func (ip *InProgress) unmarshal(b []byte) error {
 }
 
 // ItemsInProgress lists the user's in-progress items, at most limit of them.
+//
+// The endpoint's two shapes: servers before 2.26 answer a bare array whose elements carry the
+// position — a {libraryItem, currentTime, progress} wrapper, or an item with the progress
+// inside; 2.26-and-later answer {"libraryItems":[…]} of bare items with no position, and their
+// positions come from /api/me/progress, joined by the item id.
 func (c *Client) ItemsInProgress(ctx context.Context, limit int) ([]InProgress, error) {
 	v := url.Values{"limit": {itoa(limit)}}
-	var raw []json.RawMessage
-	if err := c.get(ctx, "/api/me/items-in-progress", v, &raw); err != nil {
+	var body json.RawMessage
+	if err := c.get(ctx, "/api/me/items-in-progress", v, &body); err != nil {
 		return nil, err
 	}
+	var old []json.RawMessage
+	if err := json.Unmarshal(body, &old); err == nil {
+		return parseInProgress(old), nil
+	}
+	var wrapped struct {
+		LibraryItems []json.RawMessage `json:"libraryItems"`
+	}
+	if err := json.Unmarshal(body, &wrapped); err != nil {
+		return nil, fmt.Errorf("the server's answer didn't parse: %w", err)
+	}
+	pos := map[string][2]float64{}
+	if pm, err := c.progressMap(ctx); err == nil {
+		pos = pm
+	}
+	out := make([]InProgress, 0, len(wrapped.LibraryItems))
+	for _, r := range wrapped.LibraryItems {
+		var item Item
+		if err := json.Unmarshal(r, &item); err != nil || item.ID == "" || !item.IsBook() {
+			continue
+		}
+		ip := InProgress{Item: item}
+		if p, ok := pos[item.ID]; ok {
+			ip.At, ip.Pct = p[0], p[1]
+		}
+		out = append(out, ip)
+	}
+	return out, nil
+}
+
+// parseInProgress reads the old-shape elements: either the wrapper with the position beside it,
+// or a bare item carrying its own userMediaProgress. Unreadable or non-book items drop out.
+func parseInProgress(raw []json.RawMessage) []InProgress {
 	out := make([]InProgress, 0, len(raw))
 	for _, r := range raw {
 		var ip InProgress
@@ -232,28 +283,63 @@ func (c *Client) ItemsInProgress(ctx context.Context, limit int) ([]InProgress, 
 			out = append(out, ip)
 		}
 	}
+	return out
+}
+
+// progressMap is /api/me/progress as an item id and its [seconds in, share]: the positions the
+// 2.26-and-later items-in-progress leaves out. The answer's two shapes — an object wrapper now,
+// a bare array before — hold the same elements.
+func (c *Client) progressMap(ctx context.Context) (map[string][2]float64, error) {
+	type ref struct {
+		LibraryItemID string  `json:"libraryItemId"`
+		CurrentTime   float64 `json:"currentTime"`
+		Progress      float64 `json:"progress"`
+	}
+	var body json.RawMessage
+	if err := c.get(ctx, "/api/me/progress", nil, &body); err != nil {
+		return nil, err
+	}
+	var wrap struct {
+		MediaProgress []ref `json:"mediaProgress"`
+	}
+	var list []ref
+	if err := json.Unmarshal(body, &wrap); err == nil {
+		list = wrap.MediaProgress
+	} else if err := json.Unmarshal(body, &list); err != nil {
+		return nil, fmt.Errorf("the server's answer didn't parse: %w", err)
+	}
+	out := make(map[string][2]float64, len(list))
+	for _, p := range list {
+		out[p.LibraryItemID] = [2]float64{p.CurrentTime, p.Progress}
+	}
 	return out, nil
 }
 
 // Cover fetches an item's cover as a 64 px JPEG — always format=jpeg, for the server's default is
 // WebP, which the Q2 cannot decode — at most 256 KB of it.
 func (c *Client) Cover(ctx context.Context, itemID string) ([]byte, error) {
-	return c.image(ctx, "/api/items/"+esc(itemID)+"/cover")
+	return c.image(ctx, "/api/items/"+esc(itemID)+"/cover", 64)
+}
+
+// CoverSize fetches an item's cover at px square, the download engine's 400 px card cover among
+// them. Same rules as a cover: always jpeg, at most 512 KB.
+func (c *Client) CoverSize(ctx context.Context, itemID string, px int) ([]byte, error) {
+	return c.image(ctx, "/api/items/"+esc(itemID)+"/cover", px)
 }
 
 // AuthorImage fetches an author's portrait, same rules as a cover.
 func (c *Client) AuthorImage(ctx context.Context, authorID string) ([]byte, error) {
-	return c.image(ctx, "/api/authors/"+esc(authorID)+"/image")
+	return c.image(ctx, "/api/authors/"+esc(authorID)+"/image", 64)
 }
 
 // SeriesImage is a series' cover: the server keeps its first book's, one file for the whole
 // series (server 2.6 up; an older one answers 404 and the row stays plain).
 func (c *Client) SeriesImage(ctx context.Context, seriesID string) ([]byte, error) {
-	return c.image(ctx, "/api/series/"+esc(seriesID)+"/image")
+	return c.image(ctx, "/api/series/"+esc(seriesID)+"/image", 64)
 }
 
-func (c *Client) image(ctx context.Context, path string) ([]byte, error) {
-	v := url.Values{"width": {"64"}, "height": {"64"}, "format": {"jpeg"}}
+func (c *Client) image(ctx context.Context, path string, px int) ([]byte, error) {
+	v := url.Values{"width": {itoa(px)}, "height": {itoa(px)}, "format": {"jpeg"}}
 	req, err := c.request(ctx, "GET", path, v, nil)
 	if err != nil {
 		return nil, err
@@ -272,5 +358,70 @@ func (c *Client) image(ctx context.Context, path string) ([]byte, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("the server answered %s", resp.Status)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	return io.ReadAll(io.LimitReader(resp.Body, 512<<10))
 }
+
+// TrackStream opens a track's bytes for downloading: rel is the track's contentUrl (a
+// /s/item/:id/<filename> path, tokened as ?token=), from the byte to resume at. The caller
+// verifies the answer (200 whole, 206 when a range was asked), reads and closes the stream.
+// There is no whole-transfer deadline — a 300 MB track over slow Wi-Fi takes what it takes —
+// but the stream is guarded: a server that stops sending for streamIdle is cut, and closing
+// the body (or the caller's context) ends the request for good.
+func (c *Client) TrackStream(ctx context.Context, rel string, from int64) (io.ReadCloser, int, error) {
+	rctx, cancel := context.WithCancel(ctx)
+	req, err := http.NewRequestWithContext(rctx, "GET", c.MediaURL(rel), nil)
+	if err != nil {
+		cancel()
+		return nil, 0, err
+	}
+	req.Header.Set("User-Agent", c.agent)
+	if from > 0 {
+		req.Header.Set("Range", "bytes="+itoa64(from)+"-")
+	}
+	resp, err := c.media.Do(req)
+	if err != nil {
+		cancel()
+		return nil, 0, offline(err)
+	}
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		resp.Body.Close()
+		cancel()
+		return nil, 0, ErrAuth
+	case resp.StatusCode == http.StatusNotFound:
+		resp.Body.Close()
+		cancel()
+		return nil, 0, ErrNotFound
+	case resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent:
+		resp.Body.Close()
+		cancel()
+		return nil, 0, fmt.Errorf("the server answered %s", resp.Status)
+	}
+	return newStallBody(resp.Body, cancel, c.idle), resp.StatusCode, nil
+}
+
+// MeResult is GET /api/me's reply, as far as the app reads it.
+type MeResult struct {
+	ID       string `json:"id"`
+	Username string `json:"username"`
+	Perms    struct {
+		Download *bool `json:"download"`
+	} `json:"permissions"`
+}
+
+// Me asks the server who the token belongs to and what it may do; the download permission is
+// the one the app gates on. An older server without it leaves the pointer nil.
+func (c *Client) Me(ctx context.Context) (MeResult, error) {
+	var out MeResult
+	err := c.do(ctx, "GET", "/api/me", nil, nil, &out)
+	return out, err
+}
+
+// MarkFinished sets a book's finished flag on the server.
+func (c *Client) MarkFinished(ctx context.Context, id string, finished bool) error {
+	return c.do(ctx, "PATCH", "/api/me/progress/"+esc(id), nil,
+		map[string]bool{"isFinished": finished}, nil)
+}
+
+// itoa64 is strconv.FormatInt for the Range header.
+func itoa64(n int64) string { return strconv.FormatInt(n, 10) }

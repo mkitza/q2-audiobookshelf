@@ -1,5 +1,10 @@
 # Spec Delta
 
+## Purpose
+
+Adds one trigger to the download-sync engine from add-download-sync — auto-download of new books
+in followed series. All engine behavior from add-download-sync is unchanged.
+
 ## ADDED Requirements
 
 ### Requirement: Auto-download new books in followed series

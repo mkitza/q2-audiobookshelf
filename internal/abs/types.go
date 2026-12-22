@@ -14,6 +14,7 @@ import (
 type Item struct {
 	ID        string     `json:"id"`
 	MediaType string     `json:"mediaType"`
+	Updated   FlexInt64  `json:"updatedAt"` // ms epoch; the cache rule's freshness mark
 	Media     ItemMedia  `json:"media"`
 	Collapsed *Collapsed `json:"collapsedSeries"`
 	Progress  *Progress  `json:"userMediaProgress"`
@@ -55,10 +56,37 @@ type SeriesRef struct {
 }
 
 type ItemMedia struct {
-	Duration float64      `json:"duration"`
-	Size     int64        `json:"size"`
-	Metadata ItemMetadata `json:"metadata"`
-	Chapters []Chapter    `json:"chapters"`
+	Duration   float64      `json:"duration"`
+	Size       int64        `json:"size"`
+	Metadata   ItemMetadata `json:"metadata"`
+	Chapters   []Chapter    `json:"chapters"`
+	Tracks     []MediaTrack `json:"tracks"` // the download manifest (§3 of the plan)
+	AudioFiles []AudioFile  `json:"audioFiles"`
+}
+
+// MediaTrack is one entry of media.tracks[]: ordered, complete, the download manifest.
+type MediaTrack struct {
+	Index       int     `json:"index"`
+	StartOffset float64 `json:"startOffset"`
+	Duration    float64 `json:"duration"`
+	Title       string  `json:"title"`
+	ContentURL  string  `json:"contentUrl"`
+	MimeType    string  `json:"mimeType"`
+	Metadata    struct {
+		Filename string `json:"filename"`
+		Ext      string `json:"ext"`
+		Size     int64  `json:"size"`
+	} `json:"metadata"`
+}
+
+// AudioFile is one entry of media.audioFiles[]: its codec gates what may be downloaded.
+type AudioFile struct {
+	Index    int    `json:"index"`
+	Filename string `json:"filename"`
+	Ext      string `json:"ext"`
+	Size     int64  `json:"size"`
+	Codec    string `json:"codec"`
+	MimeType string `json:"mimeType"`
 }
 
 type ItemMetadata struct {
@@ -194,7 +222,15 @@ type LoginResult struct {
 		ID       string `json:"id"`
 		Username string `json:"username"`
 		Token    string `json:"token"`
+		Perms    struct {
+			Download *bool `json:"download"`
+		} `json:"permissions"`
 	} `json:"user"`
+}
+
+// CanDownload is whether the login's user may download (the permission absent: yes).
+func (lr LoginResult) CanDownload() bool {
+	return lr.User.Perms.Download == nil || *lr.User.Perms.Download
 }
 
 // FlexString is a JSON value that may be a string or a number.
@@ -218,6 +254,28 @@ func (f *FlexString) UnmarshalJSON(b []byte) error {
 
 // FlexNumber is a JSON value that may be a number or a numeric string.
 type FlexNumber int
+
+// FlexInt64 is FlexNumber's 64-bit form: ms epoch values overflow a 32-bit int on the Q2.
+type FlexInt64 int64
+
+func (f *FlexInt64) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" {
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		b = []byte(strings.TrimSpace(s))
+	}
+	var n int64
+	if err := json.Unmarshal(b, &n); err != nil {
+		return err
+	}
+	*f = FlexInt64(n)
+	return nil
+}
 
 func (f *FlexNumber) UnmarshalJSON(b []byte) error {
 	if string(b) == "null" {

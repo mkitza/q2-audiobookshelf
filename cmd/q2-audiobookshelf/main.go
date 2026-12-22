@@ -14,13 +14,14 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
-	"sync"
+	stdsync "sync"
 	"syscall"
 	"time"
 
 	"q2-audiobookshelf/internal/library"
 	"q2-audiobookshelf/internal/q2"
 	"q2-audiobookshelf/internal/q2spot"
+	"q2-audiobookshelf/internal/sync"
 )
 
 const version = "q2-v0.2.0"
@@ -45,16 +46,18 @@ type app struct {
 	store  *library.Store
 	signin *signin
 	art    *library.Art
+	engine *sync.Engine
 
-	mu                                           sync.Mutex
+	mu                                           stdsync.Mutex
 	set                                          settings
-	used                                         time.Time // the Q2's page or the phone page, last
-	lastMenu                                     time.Time // the root's last fetch, for the QR-page-left gap
-	draftServer, draftUser, draftPass, draftNote string    // the Type It Here draft
-	lastQuery                                    string    // the search box's last term, its next prefill
-	httpNote                                     bool      // signed in over http: the sections' once banner
+	used                                         time.Time            // the Q2's page or the phone page, last
+	lastMenu                                     time.Time            // the root's last fetch, for the QR-page-left gap
+	draftServer, draftUser, draftPass, draftNote string               // the Type It Here draft
+	lastQuery                                    string               // the search box's last term, its next prefill
+	httpNote                                     bool                 // signed in over http: the sections' once banner
+	rmArm                                        map[string]time.Time // a Remove row's first presses
 	quit                                         chan struct{}
-	once                                         sync.Once
+	once                                         stdsync.Once
 }
 
 func main() {
@@ -103,7 +106,7 @@ func start(o options) (*app, error) {
 	log.SetOutput(&q2.Logger{Path: filepath.Join(o.dir, "log.txt"), Max: 256 << 10})
 	// Turned on counts as used: the idle clock starts at the start.
 	a := &app{opts: o, state: &q2.State{Path: o.statusFile}, used: time.Now(),
-		quit: make(chan struct{})}
+		rmArm: map[string]time.Time{}, quit: make(chan struct{})}
 	a.set = loadSettings(o.dir)
 	a.signin = &signin{a: a}
 	store, err := library.Open(o.dir, agent(), httpTimeout)
@@ -111,6 +114,7 @@ func start(o options) (*app, error) {
 		return nil, err
 	}
 	a.store = store
+	a.engine = sync.New(store, o.dir, q2.Card)
 	if a.art, err = library.NewArt("/tmp/q2-audiobookshelf.art", 1<<20); err != nil {
 		log.Printf("art cache: %v", err)
 	}
@@ -129,12 +133,28 @@ func start(o options) (*app, error) {
 	a.writeState()
 	log.Printf("%s started, idle %d min", version, a.set.IdleMinutes)
 	// The stored token is checked in the background while the page already serves (the spec's
-	// start-up authorization): a 401 signs out at the next look at the menu.
-	go a.store.Check(context.Background())
+	// start-up authorization): a 401 signs out at the next look at the menu. A queue the last
+	// run left (a Wi-Fi drop or a USB pull stopped the app) resumes from its partials — the
+	// wifi=1 lifecycle is the engine's own restart.
+	go func() {
+		a.store.Check(context.Background())
+		if a.store.SignedIn() && len(a.engine.Set()) > 0 {
+			if err := a.engine.Start(); err != nil {
+				log.Printf("queue: %v", err)
+			}
+		}
+	}()
 	return a, nil
 }
 
-func (a *app) shutdown() { a.once.Do(func() { close(a.quit) }) }
+func (a *app) shutdown() {
+	a.once.Do(func() {
+		if a.engine != nil {
+			a.engine.Stop() // the partial stands; the next start resumes from it
+		}
+		close(a.quit)
+	})
+}
 
 // agent is the HTTP User-Agent every server request carries.
 func agent() string { return "q2-audiobookshelf/" + strings.TrimPrefix(version, "q2-v") }
@@ -155,9 +175,9 @@ func idleExit(used, now time.Time, idleMinutes int, working bool) bool {
 	return now.Sub(used) > time.Duration(idleMinutes)*time.Minute
 }
 
-// working is whether something runs that standby would break. While the phone sign-in page
-// listens, standby must wait for it; later changes add an active download and a relay stream.
-func (a *app) working() bool { return a.signin.active() }
+// working is whether something runs that standby would break: the phone sign-in page listening,
+// or a download in flight (a paused or drained queue is no work).
+func (a *app) working() bool { return a.signin.active() || a.engine.Busy() }
 
 // run writes the status file every second and stops by itself once unused for IdleMinutes with
 // nothing that would be broken.
@@ -185,13 +205,22 @@ func (a *app) run() {
 	}
 }
 
-// writeState is what Q2 Pod reads: hold (standby off while the sign-in page listens), the
-// version, and, while the phone page is open, its QR page's fields (addr, pin, note, qr, qrsize).
-// The firmware reads the first 1536 bytes, which a 29-module code's 232 hex digits fit well inside.
+// writeState is what Q2 Pod reads: hold (standby off while the sign-in page listens or a download
+// runs), wifi_hold (Smart Wi-Fi keeps the radio up for the same work; 2.0.0's caps word wifihold),
+// the version, and, while the phone page is open, its QR page's fields (addr, pin, note, qr,
+// qrsize). The firmware reads the first 1536 bytes, which a 29-module code's 232 hex digits fit
+// well inside.
 func (a *app) writeState() {
 	kv := map[string]string{"hold": "0", "version": version}
 	if a.working() {
 		kv["hold"] = "1"
+		// A wifi=1 app follows the link but does not hold it: without this ask Smart Wi-Fi turns
+		// the radio off about five minutes after its last use — mid-download with nothing playing.
+		// The ask only keeps a link that is up; it never turns one on. Firmware without the caps
+		// word ignores the key's absence (1.9.x never wrote a caps file at all).
+		if q2.HasCap("wifihold") {
+			kv["wifi_hold"] = "1"
+		}
 	}
 	for k, v := range a.signin.keys() {
 		kv[k] = v

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +19,7 @@ import (
 	"q2-audiobookshelf/internal/library"
 	"q2-audiobookshelf/internal/q2"
 	"q2-audiobookshelf/internal/q2spot"
+	"q2-audiobookshelf/internal/sync"
 )
 
 // fakeABS is a stand-in Audiobookshelf server: mode "ok" signs in, "401" refuses everything with
@@ -95,12 +98,13 @@ func testApp(t *testing.T, dir string) *app {
 	t.Cleanup(func() { q2.CapsFile = oldCaps })
 	a := &app{opts: options{dir: dir, card: dir, statusFile: filepath.Join(socks, "state")},
 		state: &q2.State{Path: filepath.Join(socks, "state")}, used: time.Now(),
-		quit: make(chan struct{})}
+		rmArm: map[string]time.Time{}, quit: make(chan struct{})}
 	a.signin = &signin{a: a, tick: 10 * time.Millisecond,
 		ip: func() string { return "192.168.7.9" }}
 	if a.store, err = library.Open(dir, agent(), 2*time.Second); err != nil {
 		t.Fatal(err)
 	}
+	a.engine = sync.New(a.store, dir, dir)
 	if a.art, err = library.NewArt(filepath.Join(socks, "art"), 1<<20); err != nil {
 		t.Fatal(err)
 	}
@@ -278,14 +282,14 @@ func TestPhonePageOpenAndServe(t *testing.T) {
 	}
 	// the signed-in root: sections, with the http banner (the fake server's URL is http)
 	m = a.device(q2spot.Request{ID: "4", Op: "menu"})
-	if m.Message != "sections" || len(m.Rows) != 5 || m.Rows[3].Title != "Authors" ||
-		m.Rows[4].Title != "Signed in over unencrypted http" {
+	if m.Message != "sections" || len(m.Rows) != 7 || m.Rows[3].Title != "Authors" ||
+		m.Rows[6].Title != "Signed in over unencrypted http" {
 		t.Fatalf("signed-in root: %+v", m)
 	}
 	// the banner is the once: the next ask, a section opening, has it gone
 	m = a.device(q2spot.Request{ID: "5", Op: "menu", Args: []string{"library"}})
 	m = a.device(q2spot.Request{ID: "6", Op: "menu"})
-	if len(m.Rows) != 4 {
+	if len(m.Rows) != 6 {
 		t.Fatalf("the banner stayed: %+v", m)
 	}
 }
@@ -547,4 +551,56 @@ func warns(r q2spot.Reply) bool {
 		}
 	}
 	return false
+}
+
+// TestOpLogRedactsPassword: the ops are logged with their arguments, but the password field's
+// text must never reach the log — a copied card or a read log would carry a reused password.
+func TestOpLogRedactsPassword(t *testing.T) {
+	a := testApp(t, t.TempDir())
+	oldFlags, oldOut := log.Flags(), log.Writer()
+	log.SetFlags(0)
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(oldOut); log.SetFlags(oldFlags) })
+
+	if m := a.device(q2spot.Request{ID: "1", Op: "fldpass", Args: []string{"hunter2s3cret"}}); m.Message == "" {
+		t.Fatal("the field op went nowhere")
+	}
+	if m := a.device(q2spot.Request{ID: "2", Op: "caps"}); len(m.Rows) == 0 {
+		t.Fatal("caps went nowhere")
+	}
+	if strings.Contains(buf.String(), "hunter2s3cret") {
+		t.Fatalf("the password reached the log:\n%s", buf.String())
+	}
+	if !strings.Contains(buf.String(), "op fldpass ***") || !strings.Contains(buf.String(), "op caps") {
+		t.Fatalf("the log's shape:\n%s", buf.String())
+	}
+}
+
+// TestKeysSnapshotIsACopy: the state keys are read by the status loop while a failed sign-in
+// writes the note — the reader must hold a copy, not the live map (a concurrent map walk and
+// write ends the process). Run under -race, this catches the shared-map version.
+func TestKeysSnapshotIsACopy(t *testing.T) {
+	a := testApp(t, t.TempDir())
+	s := a.signin
+	s.mu.Lock()
+	s.shown = map[string]string{"qr": "x", "pin": "1234"}
+	s.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() { // the sign-in failure's write, as the HTTP handler does it
+		defer close(done)
+		for i := 0; i < 400; i++ {
+			s.mu.Lock()
+			s.shown["note"] = "the server refused"
+			s.mu.Unlock()
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	for i := 0; i < 400; i++ {
+		ks := s.keys()
+		for range ks { // the status loop's walk, unsynchronized by design
+		}
+	}
+	<-done
 }

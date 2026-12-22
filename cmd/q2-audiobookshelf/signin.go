@@ -73,11 +73,17 @@ func (s *signin) active() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.ln !
 // result is how the last sign-in attempt ended: the words for the Q2's sign-in row's subtitle.
 func (s *signin) result() string { s.mu.Lock(); defer s.mu.Unlock(); return s.msg }
 
-// keys are this page's state-file keys, merged into the app's write.
+// keys are this page's state-file keys, merged into the app's write. The map is copied: the
+// status loop iterates it while a failed sign-in writes the note — sharing the live map would
+// be a concurrent map read and write, which ends the process.
 func (s *signin) keys() map[string]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.shown
+	out := make(map[string]string, len(s.shown))
+	for k, v := range s.shown {
+		out[k] = v
+	}
+	return out
 }
 
 // start opens the page and writes the QR code and PIN to the state file. It does nothing while
@@ -106,10 +112,11 @@ func (s *signin) start(port int) {
 	mux.HandleFunc("POST /api/signin", s.signin)
 	// Any LAN host can reach the page: bound the request sizes, the times and the open
 	// connections, so none can pin the Q2's memory or file descriptors.
-	s.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second,
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second,
 		IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8 << 10}
+	s.srv = srv
 	go func() {
-		if err := s.srv.Serve(capListener{ln, make(chan struct{}, signinConns)}); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(capListener{ln, make(chan struct{}, signinConns)}); err != nil && err != http.ErrServerClosed {
 			log.Printf("sign-in page: %v", err)
 			s.mu.Lock()
 			s.ln, s.srv = nil, nil
@@ -151,7 +158,9 @@ func (s *signin) watch(done chan struct{}) {
 		case <-done:
 			return
 		case <-t.C:
+			s.mu.Lock()
 			late := !time.Now().Before(s.deadline)
+			s.mu.Unlock()
 			if late {
 				s.mu.Lock()
 				if s.ln != nil {

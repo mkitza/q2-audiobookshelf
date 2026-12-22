@@ -104,14 +104,27 @@ func pageRow(next bool, title, cursor string) q2spot.Row {
 	return q2spot.Row{Kind: "page", URI: uri, Title: title, Context: cursor}
 }
 
-// The ops the app answers, as caps tells the browser once.
+// The ops the app answers, as caps tells the browser once. A hold Play/Pause on a row whose
+// position is set (addon.c addon_hold) sends the row's position as the op with its context as
+// the argument — the book rows carry "syncadd", so a hold toggles the sync set.
 var ops = []string{"menu", "signin", "fldserver", "flduser", "fldpass", "signinhere", "search",
 	"book", "chapters", "seriesbooks", "authorbooks", "libsort", "libsortset", "libfilter",
-	"libfilterset", "stop"}
+	"libfilterset", "syncadd", "syncstart", "syncpause", "syncresume", "synccancel", "syncstop",
+	"syncretry", "dbook", "dtracks", "dcontinue", "dplay", "dmark", "dremove", "dredownload",
+	"stop"}
+
+// actCtx is an action row that carries an argument in its context.
+func actCtx(op, title, sub, ctx string) q2spot.Row {
+	return q2spot.Row{Kind: "action", URI: op, Title: title, Subtitle: sub, Context: ctx}
+}
 
 func (a *app) device(req q2spot.Request) q2spot.Reply {
 	a.touch()
-	log.Printf("op %s %s", req.Op, strings.Join(req.Args, " "))
+	args := req.Args
+	if req.Op == "fldpass" {
+		args = []string{"***"} // the password field's text never reaches the log
+	}
+	log.Printf("op %s %s", req.Op, strings.Join(args, " "))
 	switch req.Op {
 	case "caps":
 		rows := make([]q2spot.Row, 0, len(ops))
@@ -153,6 +166,36 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 		return a.libFilterPage()
 	case "libfilterset":
 		return a.libFilterSet(req.Arg(0))
+	case "syncadd": // a held Play/Pause on a book row
+		return a.syncAdd(req.Arg(0))
+	case "syncstart":
+		return a.syncStart()
+	case "syncpause":
+		return a.syncPause(req.Arg(0))
+	case "syncresume":
+		return a.syncResume(req.Arg(0))
+	case "synccancel":
+		return a.syncCancel(req.Arg(0))
+	case "syncstop":
+		return a.syncStop()
+	case "syncretry":
+		return a.syncRetry()
+	case "dbook":
+		return a.dbookPage(req.Arg(0))
+	case "dtracks":
+		return a.dtracksPage(req.Arg(0))
+	case "dcontinue", "dplay":
+		return q2spot.Reply{Message: "Playback comes with a later build"}
+	case "dmark": // the row's context is "<id> <1|0>": one op, the flag riding with the id
+		id, flag := req.Arg(0), ""
+		if i := strings.LastIndex(req.Arg(0), " "); i >= 0 {
+			id, flag = req.Arg(0)[:i], req.Arg(0)[i+1:]
+		}
+		return a.dmark(id, flag)
+	case "dremove":
+		return a.dremove(req.Arg(0))
+	case "dredownload":
+		return q2spot.Reply{Message: a.engine.ForceAdd(a.background(), req.Arg(0))}
 	case "stop":
 		go func() { time.Sleep(300 * time.Millisecond); a.shutdown() }() // the reply first
 		return q2spot.Reply{Message: "Audiobookshelf off"}
@@ -272,7 +315,7 @@ func (a *app) signInHere() q2spot.Reply {
 	return q2spot.Reply{Message: "Signed in to " + hostOnly(server)} // the re-ask draws the sections
 }
 
-// sections is the first level's signed-in shape (cap sections): four list rows the firmware turns
+// sections is the first level's signed-in shape (cap sections): six list rows the firmware turns
 // into sideways-swipeable tabs, each opened as op menu with the row's context as its argument.
 // Older firmware shows them as an ordinary list, the same presses opening the same pages.
 func (a *app) sections() q2spot.Reply {
@@ -281,6 +324,8 @@ func (a *app) sections() q2spot.Reply {
 		list("menu", "Library", "", "library"),
 		list("menu", "Series", "", "series"),
 		list("menu", "Authors", "", "authors"),
+		list("menu", "Downloaded", "", "downloaded"),
+		list("menu", "Downloads", "", "downloads"),
 	}
 	a.mu.Lock()
 	note := a.httpNote
@@ -326,6 +371,10 @@ func (a *app) section(sec, cursor string) q2spot.Reply {
 		return a.seriesPage(cursor)
 	case "authors":
 		return a.authorsPage(cursor)
+	case "downloaded":
+		return a.downloadedPage()
+	case "downloads":
+		return a.downloadsPage()
 	}
 	return q2spot.Fail(q2spot.Bad, "No such section")
 }
@@ -465,7 +514,8 @@ func (a *app) libraryPage(cursor string) q2spot.Reply {
 
 // bookRow is one Library row's book. A fold (the server's collapsed series) shows the series'
 // name, opens the series' books, and takes the series' own cover — the first book's, as the
-// server keeps it; a fold row has no item of its own to open.
+// server keeps it; a fold row has no item of its own to open. A book row's position is the
+// hold-Play/Pause op: it toggles the sync set.
 func (a *app) bookRow(it abs.Item, want map[string]func() ([]byte, error)) q2spot.Row {
 	if c := it.Collapsed; c != nil && c.ID != "" {
 		id := string(c.ID)
@@ -476,6 +526,7 @@ func (a *app) bookRow(it abs.Item, want map[string]func() ([]byte, error)) q2spo
 		return r
 	}
 	r := list("book", it.Title(), bookSub(it), it.ID)
+	r.Position = "syncadd"
 	a.addCover(want, r.URI, r.Context, func(ctx context.Context) ([]byte, error) {
 		return a.store.Cover(ctx, it.ID)
 	})
@@ -836,6 +887,14 @@ func (a *app) bookPage(id string) q2spot.Reply {
 		rows = append(rows, info("About", cutRow(m.Description)))
 	}
 	rows = append(rows, list("chapters", "Chapters", plural(len(it.Media.Chapters), "chapter"), id))
+	// the card's side of this book: a Download row while nothing of it is on the card, a Remove
+	// row when something landed (the hold Play/Pause on any book row toggles the sync set either
+	// way). A record alone is not proof — the plan assigns a folder before any byte moves.
+	if a.engine.HasFiles(id) {
+		rows = append(rows, actCtx("dremove", "Remove", "From the card — press twice", id))
+	} else {
+		rows = append(rows, actCtx("syncadd", "Download", "To the card's Audiobooks", id))
+	}
 	return q2spot.Reply{Rows: rows}
 }
 

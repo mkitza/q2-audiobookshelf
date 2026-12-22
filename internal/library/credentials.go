@@ -20,6 +20,7 @@ type Credentials struct {
 	UserID      string `json:"userId"`
 	LibraryID   string `json:"libraryId"`
 	LibraryName string `json:"libraryName"`
+	NoDownload  bool   `json:"noDownload,omitempty"` // permissions.download was false at sign-in
 }
 
 // ErrNoCredentials is a start with nothing stored yet: the first run.

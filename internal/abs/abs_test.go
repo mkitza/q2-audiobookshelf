@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -185,6 +186,47 @@ func TestLoginNoToken(t *testing.T) {
 	}
 }
 
+// TestAuthorizeFallback is the JWT-era servers (2.26+): /api/authorize is gone (a plain 404) and
+// the token's user comes from /api/me instead, the same fields. A server that still has
+// /api/authorize answers from it.
+func TestAuthorizeFallback(t *testing.T) {
+	s := server(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/authorize":
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte("Cannot GET /api/authorize"))
+		case "/api/me":
+			w.Write([]byte(`{"id":"usr_9","username":"anja","permissions":{"download":true}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	c, _ := New(s.URL, "jwt-1", agent, time.Second)
+	ar, err := c.Authorize(context.Background())
+	if err != nil {
+		t.Fatalf("fallback: %v", err)
+	}
+	if ar.User.ID != "usr_9" || ar.User.Username != "anja" {
+		t.Fatalf("the fallback's user %+v", ar.User)
+	}
+
+	s2 := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/authorize" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Write([]byte(`{"user":{"id":"usr_1","username":"markus"}}`))
+	})
+	c2, _ := New(s2.URL, "jwt-1", agent, time.Second)
+	ar, err = c2.Authorize(context.Background())
+	if err != nil {
+		t.Fatalf("old endpoint: %v", err)
+	}
+	if ar.User.ID != "usr_1" || ar.User.Username != "markus" {
+		t.Fatalf("the old endpoint's user %+v", ar.User)
+	}
+}
+
 // TestDecodeIgnoresUnknownFields feeds fixtures carrying extra and renamed fields and checks the
 // app reads what it knows (task 1.3).
 func TestDecodeIgnoresUnknownFields(t *testing.T) {
@@ -350,6 +392,43 @@ func TestItemsInProgress(t *testing.T) {
 	}
 }
 
+// TestItemsInProgressLibraryItems is the 2.26-and-later shape (found live on server 2.38): the
+// endpoint wraps bare items in {"libraryItems":…} with no position on them, and the positions
+// come from /api/me/progress joined by the item id. A podcast drops out; an item the progress
+// list has no row for keeps a zero position; progress rows for absent items are ignored.
+func TestItemsInProgressLibraryItems(t *testing.T) {
+	s := server(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/me/items-in-progress":
+			w.Write([]byte(`{"libraryItems":[
+				{"id":"li_1","mediaType":"book","media":{"metadata":{"title":"Stone"}}},
+				{"id":"li_2","mediaType":"podcast","media":{"metadata":{"title":"Pod"}}},
+				{"id":"li_3","mediaType":"book","media":{"metadata":{"title":"Stone 2"}}}]}`))
+		case "/api/me/progress":
+			w.Write([]byte(`{"mediaProgress":[
+				{"libraryItemId":"li_1","currentTime":15623.7,"progress":0.21},
+				{"libraryItemId":"li_3","currentTime":0,"progress":0},
+				{"libraryItemId":"li_9","currentTime":5,"progress":0.01}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	c := client(t, s)
+	ips, err := c.ItemsInProgress(context.Background(), 25)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ips) != 2 {
+		t.Fatalf("%d in progress: %+v", len(ips), ips)
+	}
+	if ips[0].Item.ID != "li_1" || ips[0].At != 15623.7 || ips[0].Pct != 0.21 {
+		t.Errorf("entry 1: %+v", ips[0])
+	}
+	if ips[1].Item.ID != "li_3" || ips[1].At != 0 || ips[1].Pct != 0 {
+		t.Errorf("entry 2: %+v", ips[1])
+	}
+}
+
 // TestCover asserts the cover ask (64 px, format=jpeg — never WebP) and its bytes; a 404 is
 // ErrNotFound, so the row stays plain (task 1.4).
 func TestCover(t *testing.T) {
@@ -397,5 +476,112 @@ func TestOffline(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "connect") {
 		t.Errorf("no reason in %q", err.Error())
+	}
+}
+
+// TestTrackStreamIgnoresAPITimeout: the media client has no whole-transfer deadline, so a
+// stream that trickles on for longer than the API's timeout still completes — that deadline
+// would cut exactly the big tracks a slow link needs minutes for. The stall guard is awake but
+// patient: the gaps between the chunks sit well under it.
+func TestTrackStreamIgnoresAPITimeout(t *testing.T) {
+	s := server(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.WriteHeader(http.StatusOK)
+		for i := 0; i < 10; i++ {
+			w.Write([]byte("0123456789"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+	c, err := New(s.URL, "tok-123", agent, 500*time.Millisecond) // the API's timeout, short
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.idle = 400 * time.Millisecond // the stall guard awake but patient
+	body, status, err := c.TrackStream(context.Background(), "/s/item/li_1/t1.mp3", 0)
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	defer body.Close()
+	if status != http.StatusOK {
+		t.Fatalf("status %d", status)
+	}
+	all, err := io.ReadAll(body)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if len(all) != 100 {
+		t.Fatalf("got %d bytes, want 100", len(all))
+	}
+}
+
+// TestTrackStreamStallCut: a server that stops sending is cut by the stall guard — the read
+// ends with the context's error instead of hanging on the radio's socket all day.
+func TestTrackStreamStallCut(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release) // lets the handler goroutine finish whenever the cut lands
+	s := server(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("01234567"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-release // the stall: nothing more is ever sent
+	})
+	c, err := New(s.URL, "tok-123", agent, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.idle = 300 * time.Millisecond
+	body, _, err := c.TrackStream(context.Background(), "/s/item/li_1/t1.mp3", 0)
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	defer body.Close()
+	buf := make([]byte, 16)
+	n, err := body.Read(buf)
+	if err != nil || n != 8 {
+		t.Fatalf("first read: %d, %v", n, err)
+	}
+	start := time.Now()
+	_, err = body.Read(buf)
+	if err == nil {
+		t.Fatal("the stalled read never ended")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("the stall's error: %v", err)
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("the stall took %v to cut", time.Since(start))
+	}
+}
+
+// TestTrackStreamCallerCancel: the caller's context still ends the stream, stall guard or not.
+func TestTrackStreamCallerCancel(t *testing.T) {
+	s := server(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-r.Context().Done() // the server holds the body open until the client hangs up
+	})
+	c, err := New(s.URL, "tok-123", agent, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	body, _, err := c.TrackStream(ctx, "/s/item/li_1/t1.mp3", 0)
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	defer body.Close()
+	cancel()
+	buf := make([]byte, 16)
+	if _, err := body.Read(buf); !errors.Is(err, context.Canceled) {
+		t.Fatalf("read after cancel: %v", err)
 	}
 }

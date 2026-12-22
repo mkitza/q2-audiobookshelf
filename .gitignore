@@ -1,3 +1,5 @@
 target/
 __pycache__/
 absfake
+.opencode/
+q2-audiobookshelf

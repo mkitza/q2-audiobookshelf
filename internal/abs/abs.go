@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"q2-audiobookshelf/internal/tlsroots"
@@ -30,12 +31,20 @@ var (
 	ErrNotFound    = errors.New("not on the server")
 )
 
+// streamIdle is the default stall window for media streams (the Client's idle field): a hung
+// server or a dead radio must not hold a track open forever, but a stream that trickles on is
+// welcome to take all day — a whole-transfer deadline would cut exactly the big tracks this
+// client exists to download.
+const streamIdle = 20 * time.Second
+
 // Client talks to one Audiobookshelf server with one token. Its methods take a context and are
 // safe to call from several goroutines.
 type Client struct {
 	base  string // scheme://host[/path], no trailing slash
 	token string
-	http  *http.Client
+	http  *http.Client  // the API: one whole answer within the timeout
+	media *http.Client  // media streams: no whole-transfer deadline, a stall guard instead
+	idle  time.Duration // the media stream's stall window
 	agent string
 }
 
@@ -59,8 +68,10 @@ func New(server, token, agent string, timeout time.Duration) (*Client, error) {
 	if p := strings.Trim(u.Path, "/"); p != "" {
 		base += "/" + p
 	}
-	return &Client{base: base, token: token, agent: agent, http: &http.Client{
-		Transport: tlsroots.Transport(), Timeout: timeout}}, nil
+	tr := tlsroots.Transport()
+	return &Client{base: base, token: token, agent: agent, idle: streamIdle,
+		http:  &http.Client{Transport: tr, Timeout: timeout},
+		media: &http.Client{Transport: tr}}, nil
 }
 
 // Host is the server's host, for the log and for messages.
@@ -74,6 +85,65 @@ func (c *Client) Host() string {
 
 // Plain reports whether the server is http:// — the caller warns once, where the user typed it.
 func (c *Client) Plain() bool { return strings.HasPrefix(c.base, "http://") }
+
+// stallBody wraps a media stream's body: every byte read pokes the watchdog, and a watchdog
+// that goes idle without a poke cancels the request, ending the read with the context's
+// error. The cancel is released on Close too, whatever ended the read.
+type stallBody struct {
+	io.ReadCloser
+	poke   chan struct{}
+	done   chan struct{}
+	cancel context.CancelFunc
+	once   sync.Once
+}
+
+// newStallBody owns cancel from here on: the watchdog or the Close ends the request's context.
+func newStallBody(rc io.ReadCloser, cancel context.CancelFunc, idle time.Duration) *stallBody {
+	b := &stallBody{ReadCloser: rc, poke: make(chan struct{}, 1),
+		done: make(chan struct{}), cancel: cancel}
+	go b.watch(idle)
+	return b
+}
+
+func (b *stallBody) watch(idle time.Duration) {
+	t := time.NewTimer(idle)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+			b.cancel()
+			return
+		case <-b.poke:
+			if !t.Stop() { // it fired between the poke and the stop: drain, then re-arm
+				select {
+				case <-t.C:
+				default:
+				}
+			}
+			t.Reset(idle)
+		case <-b.done:
+			return
+		}
+	}
+}
+
+func (b *stallBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		select {
+		case b.poke <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
+}
+
+func (b *stallBody) Close() error {
+	b.once.Do(func() { close(b.done) })
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
+}
 
 // MediaURL is an item-relative address (a cover's or a track's contentUrl) with the token as
 // ?token=, the way media requests are authenticated. Never logged: the query carries the token.
