@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"q2-audiobookshelf/internal/tlsroots"
@@ -88,13 +89,16 @@ func (c *Client) Plain() bool { return strings.HasPrefix(c.base, "http://") }
 
 // stallBody wraps a media stream's body: every byte read pokes the watchdog, and a watchdog
 // that goes idle without a poke cancels the request, ending the read with the context's
-// error. The cancel is released on Close too, whatever ended the read.
+// error. The cancel is released on Close too, whatever ended the read. A caller whose reads
+// are gated by a slower downstream (the relay's) pauses the watchdog between reads — a
+// player that stops reading is no dead server.
 type stallBody struct {
 	io.ReadCloser
 	poke   chan struct{}
 	done   chan struct{}
 	cancel context.CancelFunc
 	once   sync.Once
+	paused atomic.Bool
 }
 
 // newStallBody owns cancel from here on: the watchdog or the Close ends the request's context.
@@ -111,6 +115,12 @@ func (b *stallBody) watch(idle time.Duration) {
 	for {
 		select {
 		case <-t.C:
+			if b.paused.Load() {
+				// The bytes are travelling downstream, not waiting on the server: keep
+				// the window armed until the reads resume.
+				t.Reset(idle)
+				continue
+			}
 			b.cancel()
 			return
 		case <-b.poke:
@@ -138,12 +148,57 @@ func (b *stallBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// Pause disarms the watchdog; Resume arms it again. The relay calls them around each read
+// through a Gated body.
+func (b *stallBody) Pause() { b.paused.Store(true) }
+func (b *stallBody) Resume() {
+	b.paused.Store(false)
+	select {
+	case b.poke <- struct{}{}:
+	default:
+	}
+}
+
 func (b *stallBody) Close() error {
 	b.once.Do(func() { close(b.done) })
 	err := b.ReadCloser.Close()
 	b.cancel()
 	return err
 }
+
+// Gated wraps a stream body for a caller whose reads a slower downstream gates (the relay
+// writing to the player): the stall guard arms only while the body is being read, and is
+// paused while the last read's bytes travel downstream. A body without the pause hook —
+// anything but one of the client's own streams — passes through unchanged.
+func Gated(rc io.ReadCloser) io.ReadCloser {
+	pz, ok := rc.(interface {
+		Pause()
+		Resume()
+	})
+	if !ok {
+		return rc
+	}
+	return &gatedBody{ReadCloser: rc, pz: pz}
+}
+
+type gatedBody struct {
+	io.ReadCloser
+	pz interface {
+		Pause()
+		Resume()
+	}
+}
+
+func (g *gatedBody) Read(p []byte) (int, error) {
+	g.pz.Resume() // armed while the server's bytes are waited for
+	n, err := g.ReadCloser.Read(p)
+	g.pz.Pause() // disarmed while they travel to the player
+	return n, err
+}
+
+// SetStreamIdle changes the media stream's stall window — the link's own patience. The relay
+// test shrinks it so a stalled server is cut in a test's time.
+func (c *Client) SetStreamIdle(d time.Duration) { c.idle = d }
 
 // MediaURL is an item-relative address (a cover's or a track's contentUrl) with the token as
 // ?token=, the way media requests are authenticated. Never logged: the query carries the token.

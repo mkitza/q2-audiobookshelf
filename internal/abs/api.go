@@ -368,36 +368,55 @@ func (c *Client) image(ctx context.Context, path string, px int) ([]byte, error)
 // but the stream is guarded: a server that stops sending for streamIdle is cut, and closing
 // the body (or the caller's context) ends the request for good.
 func (c *Client) TrackStream(ctx context.Context, rel string, from int64) (io.ReadCloser, int, error) {
+	rangeHdr := ""
+	if from > 0 {
+		rangeHdr = "bytes=" + itoa64(from) + "-"
+	}
+	resp, err := c.StreamRange(ctx, rel, rangeHdr)
+	if err != nil {
+		return nil, 0, err
+	}
+	return resp.Body, resp.StatusCode, nil
+}
+
+// StreamRange opens a track's bytes with the Range header passed through verbatim — the
+// relay's way of serving the player's own asks, seek included. No header (an empty string)
+// fetches whole. The reply carries the guarded body the downloads use, with the response's
+// own headers (Content-Range, Content-Length) intact for the relay to pass on; only 200 and
+// 206 return — everything else is an error, the body closed.
+func (c *Client) StreamRange(ctx context.Context, rel, rangeHdr string) (*http.Response, error) {
 	rctx, cancel := context.WithCancel(ctx)
 	req, err := http.NewRequestWithContext(rctx, "GET", c.MediaURL(rel), nil)
 	if err != nil {
 		cancel()
-		return nil, 0, err
+		return nil, err
 	}
 	req.Header.Set("User-Agent", c.agent)
-	if from > 0 {
-		req.Header.Set("Range", "bytes="+itoa64(from)+"-")
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	if rangeHdr != "" {
+		req.Header.Set("Range", rangeHdr)
 	}
 	resp, err := c.media.Do(req)
 	if err != nil {
 		cancel()
-		return nil, 0, offline(err)
+		return nil, offline(err)
 	}
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		resp.Body.Close()
 		cancel()
-		return nil, 0, ErrAuth
+		return nil, ErrAuth
 	case resp.StatusCode == http.StatusNotFound:
 		resp.Body.Close()
 		cancel()
-		return nil, 0, ErrNotFound
+		return nil, ErrNotFound
 	case resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent:
 		resp.Body.Close()
 		cancel()
-		return nil, 0, fmt.Errorf("the server answered %s", resp.Status)
+		return nil, fmt.Errorf("the server answered %s", resp.Status)
 	}
-	return newStallBody(resp.Body, cancel, c.idle), resp.StatusCode, nil
+	resp.Body = newStallBody(resp.Body, cancel, c.idle)
+	return resp, nil
 }
 
 // MeResult is GET /api/me's reply, as far as the app reads it.
@@ -421,6 +440,57 @@ func (c *Client) Me(ctx context.Context) (MeResult, error) {
 func (c *Client) MarkFinished(ctx context.Context, id string, finished bool) error {
 	return c.do(ctx, "PATCH", "/api/me/progress/"+esc(id), nil,
 		map[string]bool{"isFinished": finished}, nil)
+}
+
+// ServerProgress is one book's position as the server holds it: GET /api/me/progress/:itemId.
+// A book never started answers ErrNotFound. LastUpdate is the server's own stamp (ms) — stored
+// and compared, never invented.
+type ServerProgress struct {
+	LastUpdate  int64   `json:"lastUpdate"`
+	Duration    float64 `json:"duration"`
+	CurrentTime float64 `json:"currentTime"`
+	Progress    float64 `json:"progress"`
+	IsFinished  bool    `json:"isFinished"`
+}
+
+// GetProgress asks the server where the user stands in one book.
+func (c *Client) GetProgress(ctx context.Context, id string) (ServerProgress, error) {
+	var out ServerProgress
+	err := c.do(ctx, "GET", "/api/me/progress/"+esc(id), nil, nil, &out)
+	return out, err
+}
+
+// SetProgress writes the position (book time in seconds, its fraction, the book's length) and
+// returns the server's own lastUpdate from the reply, so the record never stamps itself with a
+// locally invented time when the server spoke.
+func (c *Client) SetProgress(ctx context.Context, id string, duration, currentTime, progress float64) (int64, error) {
+	var out ServerProgress
+	err := c.do(ctx, "PATCH", "/api/me/progress/"+esc(id), nil, map[string]float64{
+		"duration": duration, "currentTime": currentTime, "progress": progress,
+	}, &out)
+	if err != nil {
+		return 0, err
+	}
+	return out.LastUpdate, nil
+}
+
+// ProgressUpdate is one book's position for the batch flush; IsFinished carries a finished
+// mark that waited with it.
+type ProgressUpdate struct {
+	LibraryItemID string  `json:"libraryItemId"`
+	Duration      float64 `json:"duration"`
+	CurrentTime   float64 `json:"currentTime"`
+	Progress      float64 `json:"progress"`
+	IsFinished    bool    `json:"isFinished,omitempty"`
+}
+
+// BatchProgress flushes pending positions in one ask (PATCH /api/me/progress/batch/update);
+// the server answers a bare 200.
+func (c *Client) BatchProgress(ctx context.Context, updates []ProgressUpdate) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	return c.do(ctx, "PATCH", "/api/me/progress/batch/update", nil, updates, nil)
 }
 
 // itoa64 is strconv.FormatInt for the Range header.

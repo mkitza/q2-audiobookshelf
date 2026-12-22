@@ -111,7 +111,7 @@ var ops = []string{"menu", "signin", "fldserver", "flduser", "fldpass", "signinh
 	"book", "chapters", "seriesbooks", "authorbooks", "libsort", "libsortset", "libfilter",
 	"libfilterset", "syncadd", "syncstart", "syncpause", "syncresume", "synccancel", "syncstop",
 	"syncretry", "dbook", "dtracks", "dcontinue", "dplay", "dmark", "dremove", "dredownload",
-	"stop"}
+	"chapterplay", "dtrackplay", "playing", "stop"}
 
 // actCtx is an action row that carries an argument in its context.
 func actCtx(op, title, sub, ctx string) q2spot.Row {
@@ -185,7 +185,23 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 	case "dtracks":
 		return a.dtracksPage(req.Arg(0))
 	case "dcontinue", "dplay":
-		return q2spot.Reply{Message: "Playback comes with a later build"}
+		// dplay is from the start; dcontinue is where the newest record — the server's or
+		// the local one — says the listener stands.
+		return a.playIntent(req.Arg(0), req.Op == "dplay")
+	case "chapterplay": // the context is "<id> <chapterIndex>": play from that chapter
+		id, arg := req.Arg(0), ""
+		if i := strings.LastIndex(req.Arg(0), " "); i >= 0 {
+			id, arg = req.Arg(0)[:i], req.Arg(0)[i+1:]
+		}
+		return a.playChapter(id, arg)
+	case "dtrackplay": // the context is "<id> <trackIndex>": play from that track
+		id, arg := req.Arg(0), ""
+		if i := strings.LastIndex(req.Arg(0), " "); i >= 0 {
+			id, arg = req.Arg(0)[:i], req.Arg(0)[i+1:]
+		}
+		return a.playTrack(id, arg)
+	case "playing": // Now Playing's ⋯ while one of the app's queues plays: no arguments
+		return a.playingPage()
 	case "dmark": // the row's context is "<id> <1|0>": one op, the flag riding with the id
 		id, flag := req.Arg(0), ""
 		if i := strings.LastIndex(req.Arg(0), " "); i >= 0 {
@@ -886,6 +902,16 @@ func (a *app) bookPage(id string) q2spot.Reply {
 	if m.Description != "" {
 		rows = append(rows, info("About", cutRow(m.Description)))
 	}
+	// The play rows: Continue at the newest record's place when the book is under way, Play
+	// when it is not — the same queue either way, so nothing on the card is a requirement.
+	rec, _ := a.playRecordItem(it)
+	p := it.Progress
+	underway := p != nil && !p.IsFinished && p.Progress > 0
+	at := 0.0
+	if p != nil {
+		at = p.CurrentTime
+	}
+	rows = append(rows, bookPlayRows(a, rec, at, underway, id)...)
 	rows = append(rows, list("chapters", "Chapters", plural(len(it.Media.Chapters), "chapter"), id))
 	// the card's side of this book: a Download row while nothing of it is on the card, a Remove
 	// row when something landed (the hold Play/Pause on any book row toggles the sync set either
@@ -916,7 +942,9 @@ func (a *app) chaptersPage(id, cursor string) q2spot.Reply {
 	var rows []q2spot.Row
 	end := min(from+chaptersPerWindow, len(chs))
 	for _, ch := range chs[from:end] {
-		rows = append(rows, info(fmt.Sprintf("%02d · %s", ch.ID+1, ch.Title), clock(ch.Start)))
+		// A press plays from the chapter: the queue starts at the track containing it.
+		rows = append(rows, actCtx("chapterplay", fmt.Sprintf("%02d · %s", ch.ID+1, ch.Title),
+			clock(ch.Start), id+" "+strconv.Itoa(ch.ID)))
 	}
 	if len(rows) == 0 {
 		rows = append(rows, info("No chapters", "The book plays as one track"))

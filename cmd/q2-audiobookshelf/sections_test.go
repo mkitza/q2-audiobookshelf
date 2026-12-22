@@ -238,6 +238,26 @@ func (f *browseFke) item(w http.ResponseWriter, id string) {
 			`{"title":"Borges and Me"},"chapters":[`+strings.Join(chs, ",")+`]}}`)
 	case "li_8":
 		f.downloadable(w, id)
+	case "li_9":
+		// Two tracks and two chapters that line up (chapter 2 sits at track 2's offset),
+		// for the chapter press's queue start.
+		fmt.Fprint(w, `{"id":"li_9","mediaType":"book","media":{"duration":600,`+
+			`"metadata":{"title":"The Chemist","authorName":"Stephen White"},`+
+			`"tracks":[`+
+			`{"index":1,"duration":300,"startOffset":0,"title":"Part One",`+
+			`"contentUrl":"/s/item/li_9/t1.mp3",`+
+			`"metadata":{"filename":"t1.mp3","ext":".mp3","size":300000}},`+
+			`{"index":2,"duration":300,"startOffset":300,"title":"Part Two",`+
+			`"contentUrl":"/s/item/li_9/t2.mp3",`+
+			`"metadata":{"filename":"t2.mp3","ext":".mp3","size":310000}}],`+
+			`"audioFiles":[`+
+			`{"index":1,"filename":"t1.mp3","ext":".mp3","size":300000,"codec":"mp3",`+
+			`"mimeType":"audio/mpeg"},`+
+			`{"index":2,"filename":"t2.mp3","ext":".mp3","size":310000,"codec":"mp3",`+
+			`"mimeType":"audio/mpeg"}],`+
+			`"chapters":[`+
+			`{"id":0,"start":0,"end":300,"title":"Part One"},`+
+			`{"id":1,"start":300,"end":600,"title":"Part Two"}]}}`)
 	default:
 		fmt.Fprint(w, `{"id":"`+id+`","mediaType":"book","media":{"metadata":{`+
 			`"title":"A book"},"chapters":[]}}`)

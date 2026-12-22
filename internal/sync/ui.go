@@ -152,6 +152,20 @@ func (e *Engine) Record(id string) (library.BookRecord, bool) {
 	return library.BookRecord{}, false
 }
 
+// RecordByPath is the book whose record holds a card path — a wholly local queue's revive has
+// no relay line to name its item, so one of its card paths must. The scan is the whole
+// books.json: tens of books of tens of files, nothing.
+func (e *Engine) RecordByPath(path string) (library.BookRecord, bool) {
+	for _, rec := range library.LoadBooks(e.dir) {
+		for _, f := range rec.Files {
+			if f == path {
+				return *rec, true
+			}
+		}
+	}
+	return library.BookRecord{}, false
+}
+
 // HasFiles is whether the book's record lists at least one file that sits on the card: the
 // difference between queued-or-planned and something landed. A record alone is not proof —
 // the plan assigns a folder and saves a manifest record before any byte moves.

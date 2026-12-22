@@ -108,6 +108,12 @@ func testApp(t *testing.T, dir string) *app {
 	if a.art, err = library.NewArt(filepath.Join(socks, "art"), 1<<20); err != nil {
 		t.Fatal(err)
 	}
+	a.wirePlayback(a.opts)
+	t.Cleanup(func() {
+		if a.relay != nil {
+			a.relay.Close()
+		}
+	})
 	return a
 }
 
