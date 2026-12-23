@@ -288,14 +288,14 @@ func TestPhonePageOpenAndServe(t *testing.T) {
 	}
 	// the signed-in root: sections, with the http banner (the fake server's URL is http)
 	m = a.device(q2spot.Request{ID: "4", Op: "menu"})
-	if m.Message != "sections" || len(m.Rows) != 7 || m.Rows[3].Title != "Authors" ||
-		m.Rows[6].Title != "Signed in over unencrypted http" {
+	if m.Message != "sections" || len(m.Rows) != 8 || m.Rows[3].Title != "Authors" ||
+		m.Rows[7].Title != "Signed in over unencrypted http" {
 		t.Fatalf("signed-in root: %+v", m)
 	}
 	// the banner is the once: the next ask, a section opening, has it gone
 	m = a.device(q2spot.Request{ID: "5", Op: "menu", Args: []string{"library"}})
 	m = a.device(q2spot.Request{ID: "6", Op: "menu"})
-	if len(m.Rows) != 6 {
+	if len(m.Rows) != 7 {
 		t.Fatalf("the banner stayed: %+v", m)
 	}
 }

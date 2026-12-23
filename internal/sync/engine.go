@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -30,6 +31,8 @@ var playable = map[string]bool{
 const (
 	M4BWarnHours = 15
 	M4BStopHours = 24
+	// AutoNoSpace is AddAuto's note when the card has no room for the book (with reservation).
+	AutoNoSpace = "not enough free space"
 )
 
 // Phase names a book's state on the Downloads page.
@@ -184,6 +187,75 @@ func (e *Engine) clearBookAttempts(id string) {
 			delete(e.skipped, key)
 		}
 	}
+}
+
+// AddAuto is the auto-download check's add: a book newly found in a followed series joins the
+// sync set only when the guard rails allow it — permission, at least one playable track, free
+// space (reserved is the bytes the pass has already queued), and the single-file M4B's length
+// stop (over 24 h refuses; over 15 h adds with a note). It never forces a refusal through:
+// added is false and note says why. need is the bytes the book's tracks still need, for the
+// caller's reservation. A book already queued or downloaded is a quiet false with no note.
+func (e *Engine) AddAuto(ctx context.Context, id string, reserved int64) (added bool, note string, need int64) {
+	if !e.CanDownload() {
+		return false, "your account can't download", 0
+	}
+	rec, tracks, downloaded := e.manifestFor(ctx, id)
+	if downloaded {
+		return false, "", 0
+	}
+	if tracks == 0 {
+		return false, "no playable tracks", 0
+	}
+	if rec.SingleFile() && rec.Duration/3600 > M4BStopHours {
+		return false, "single-file M4B over " + itoa(M4BStopHours) + " hours", 0
+	}
+	need = e.spaceNeeded(rec)
+	if e.Free(e.card) < need+reserved+spaceMargin {
+		return false, AutoNoSpace, need
+	}
+	e.Lock()
+	for _, en := range e.set {
+		if en.ItemID == id {
+			e.Unlock()
+			return false, "", need
+		}
+	}
+	e.addLocked(id)
+	run := e.run
+	e.Unlock()
+	if run {
+		e.wakeRun()
+	}
+	if rec.SingleFile() && rec.Duration/3600 > M4BWarnHours {
+		return true, "long single-file M4B (over " + itoa(M4BWarnHours) + " hours)", need
+	}
+	return true, "", need
+}
+
+// spaceNeeded is the bytes a book still has to move: the playable tracks not already whole on
+// the card, counting partials, without assigning a folder or saving anything.
+func (e *Engine) spaceNeeded(rec library.BookRecord) int64 {
+	var need int64
+	for _, t := range rec.Tracks {
+		if !playable[t.Codec] {
+			continue
+		}
+		if rec.Folder != "" {
+			path := TrackPath(rec.Folder, t, len(rec.Tracks))
+			if rec.SingleFile() {
+				path = BookFilePath(rec.Folder, rec.Title, t.Ext)
+			}
+			if st, err := os.Stat(path); err == nil && st.Size() == t.Size {
+				continue
+			}
+		}
+		have := int64(0)
+		if st, err := os.Stat(e.partialPath(rec.ID, t.Index)); err == nil && st.Size() <= t.Size {
+			have = st.Size()
+		}
+		need += t.Size - have
+	}
+	return need
 }
 
 // ForceAdd puts a book back in the sync set whatever its state: the Re-download row's action.

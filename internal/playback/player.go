@@ -63,6 +63,9 @@ type Player struct {
 	ByPath func(path string) (library.BookRecord, bool)
 	// Client is the live store client, nil when signed out.
 	Client func() *abs.Client
+	// SyncOn is whether Sync Progress is On (Settings' toggle): Off parks positions locally
+	// and never reaches the server — no PATCH, no batch. nil means On.
+	SyncOn func() bool
 	// RelayURL names a track's relay line: http://127.0.0.1:<port>/s/<itemId>/<index>.
 	RelayURL func(itemID string, index int) string
 
@@ -285,6 +288,13 @@ func (p *Player) write(finished bool) {
 	id := s.book.ID
 	track, at := s.lastN, s.lastAt
 	fracOf := frac(at, s.book.Duration)
+	if p.SyncOn != nil && !p.SyncOn() {
+		// Sync Progress Off: the local record keeps the place (so Continue works and nothing
+		// is lost), and nothing goes to the server until the toggle is On again.
+		p.parkLocked(id, track, at, s.book.Duration, finished)
+		p.saveLocked()
+		return
+	}
 	c := p.client()
 	if c == nil {
 		p.parkLocked(id, track, at, s.book.Duration, finished)
@@ -420,6 +430,25 @@ func (p *Player) PendingCount() int {
 	return n
 }
 
+// DropPending clears every pending flag without sending anything: sign-out's unreachable case,
+// so the next sign-in never inherits the previous user's unflushed positions. The local
+// positions themselves stay.
+func (p *Player) DropPending() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	changed := false
+	for id, b := range p.recs.Positions {
+		if b.Pending || b.Finished {
+			b.Pending, b.Finished = false, false
+			p.recs.Positions[id] = b
+			changed = true
+		}
+	}
+	if changed {
+		p.saveLocked()
+	}
+}
+
 // FlushPending delivers every pending position in one batch ask, latest per book winning,
 // with a finished mark riding on the book that earned one. It runs at start-up and hourly.
 // The lock is held through the ask: a report or a press that lands while the batch flies
@@ -427,6 +456,9 @@ func (p *Player) PendingCount() int {
 // ask serializes, and the newest position is the one the server keeps. Books that still fail
 // stay pending.
 func (p *Player) FlushPending(ctx context.Context) {
+	if p.SyncOn != nil && !p.SyncOn() {
+		return // Sync Progress Off: the pending positions wait for the toggle
+	}
 	c := p.client()
 	if c == nil {
 		return

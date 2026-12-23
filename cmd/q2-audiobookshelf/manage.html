@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manage — Audiobookshelf on the Q2</title>
+<style>
+:root { --bg: #f4f5f7; --panel: #fff; --line: #dfe2e7; --text: #16191d; --muted: #646b75;
+  --accent: #7a4a00; --accent-ink: #fff; --bad: #c62f3a; --warn-bg: #fdf3d7; --warn-line: #e0c26a; }
+@media (prefers-color-scheme: dark) { :root {
+  --bg: #0f1215; --panel: #171b20; --line: #2a3138; --text: #e9edf1; --muted: #98a2ad;
+  --accent: #f0a73a; --accent-ink: #1d1200; --bad: #ff6b74; --warn-bg: #332a12; --warn-line: #6b5a20; } }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-text-size-adjust: 100%; }
+main { max-width: 440px; margin: 0 auto; padding: calc(20px + env(safe-area-inset-top)) 16px 48px; }
+h1 { font-size: 19px; margin: 0 0 4px; }
+p.lead { color: var(--muted); margin: 0 0 16px; font-size: 13.5px; }
+form, .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin: 0 0 14px; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
+label { display: block; font-size: 13px; font-weight: 600; margin: 12px 0 4px; }
+label:first-of-type { margin-top: 0; }
+input, select { width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line);
+  border-radius: 8px; padding: 9px 10px; }
+input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
+button { width: 100%; font: inherit; font-weight: 600; color: var(--accent-ink); background: var(--accent);
+  border: 0; border-radius: 8px; padding: 10px 12px; margin-top: 14px; cursor: pointer; }
+button.sec { background: transparent; color: var(--accent); border: 1px solid var(--accent); margin-top: 8px; }
+button.danger { background: transparent; color: var(--bad); border: 1px solid var(--bad); }
+button[disabled] { opacity: .6; }
+.note { font-size: 12.5px; color: var(--muted); margin: 8px 0 0; }
+.warn { font-size: 12.5px; color: var(--text); background: var(--warn-bg); border: 1px solid var(--warn-line);
+  border-radius: 8px; padding: 8px 10px; margin: 12px 0 0; }
+#result { min-height: 1.2em; font-size: 13.5px; margin: 0 0 12px; }
+#result.bad { color: var(--bad); font-weight: 600; }
+#result.good { color: var(--text); font-weight: 600; }
+.row { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.row:last-child { border-bottom: 0; }
+.row .t { min-width: 0; overflow-wrap: anywhere; }
+.row .s { color: var(--muted); font-size: 12.5px; }
+.bar { height: 4px; background: var(--line); border-radius: 2px; margin-top: 4px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--accent); }
+body[data-auth="0"] .needauth { display: none; }
+body[data-auth="1"] .nopin { display: none; }
+</style>
+</head>
+<body data-auth="1">
+<main>
+<h1>Manage Audiobookshelf</h1>
+<p class="lead">Your Q2's audiobooks app. The page lives as long as the QR page stays open on the Q2.</p>
+
+<form class="nopin" id="pinform">
+  <label for="pin">PIN on the Q2's screen</label>
+  <input id="pin" name="pin" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">
+  <button type="submit">Continue</button>
+  <p class="note">Scan the QR code on the Q2 instead and this step is skipped.</p>
+</form>
+
+<div class="needauth">
+  <div id="result" role="status"></div>
+
+  <div class="card" id="account"></div>
+
+  <div class="card" id="librarycard" hidden>
+    <h2>Library</h2>
+    <select id="library"></select>
+    <button type="button" id="libbtn" class="sec">Use this library</button>
+  </div>
+
+  <div class="card" id="toggles">
+    <h2>Behaviour</h2>
+    <div class="row"><div class="t">Sync Progress<div class="s">Whether listening updates the server</div></div>
+      <button type="button" id="syncbtn" style="width:auto;margin:0;padding:6px 12px"></button></div>
+    <div class="row"><div class="t">New Books Auto-Download<div class="s">New books in series you downloaded before</div></div>
+      <button type="button" id="autobtn" style="width:auto;margin:0;padding:6px 12px"></button></div>
+  </div>
+
+  <div class="card">
+    <h2>Sync queue</h2>
+    <div id="queue"><p class="note">Nothing queued.</p></div>
+  </div>
+
+  <div class="card">
+    <h2>Account</h2>
+    <button type="button" id="outbtn" class="danger">Sign Out</button>
+    <p class="note">Clears the sign-in on the Q2. Downloaded books stay on the card.</p>
+  </div>
+</div>
+</main>
+<script>
+var $ = function (id) { return document.getElementById(id); };
+function post(path, body) {
+  return fetch(path, { method: "POST", headers: { "X-Q2": "1", "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}) }).then(function (r) { return r.json(); });
+}
+function say(text, cls) { var el = $("result"); el.className = cls || ""; el.textContent = text || ""; }
+function fmtBytes(n) {
+  if (!n) return "0 MB";
+  if (n < 1048576) return Math.round(n / 1024) + " KB";
+  if (n < 1073741824) return Math.round(n / 1048576) + " MB";
+  return (n / 1073741824).toFixed(1) + " GB";
+}
+function esc(s) { return String(s || "").replace(/[&<>"']/g, function (c) {
+  return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+function render(st) {
+  var a = $("account");
+  a.innerHTML = '<div class="row"><div class="t">' + esc(st.account) +
+    '<div class="s">' + esc(st.server) + (st.serverVersion ? " · v" + esc(st.serverVersion) : "") +
+    '</div></div></div>' +
+    (st.playing ? '<div class="row"><div class="t">Playing: ' + esc(st.playing.title) +
+      '<div class="s">' + (st.playing.length > 0 ? Math.round(st.playing.at / st.playing.length * 100) + "%" : "") +
+      '</div></div></div>' : "") +
+    (st.pending > 0 ? '<p class="note">' + st.pending + ' position' + (st.pending === 1 ? "" : "s") +
+      ' waiting for the server</p>' : "");
+
+  var libs = st.libraries || [];
+  $("librarycard").hidden = libs.length < 2;
+  if (libs.length >= 2) {
+    $("library").innerHTML = libs.map(function (l) {
+      return '<option value="' + esc(l.id) + '"' + (l.current ? " selected" : "") + '>' + esc(l.name) + '</option>';
+    }).join("");
+  }
+
+  $("syncbtn").textContent = st.sync ? "On" : "Off";
+  $("autobtn").textContent = st.autoDownload ? "On" : "Off";
+
+  var q = st.queue || [];
+  if (!q.length) {
+    $("queue").innerHTML = '<p class="note">Nothing queued.</p>';
+  } else {
+    $("queue").innerHTML = q.map(function (b) {
+      var pct = Math.round((b.pct || 0) / 10);
+      return '<div class="row"><div class="t">' + esc(b.title || "…") +
+        '<div class="s">' + esc(b.author || "") + (b.note ? " · " + esc(b.note) : "") +
+        (b.phase ? " · " + esc(b.phase) : "") +
+        (b.total > 0 ? " · " + pct + "% · " + fmtBytes(b.have) + " of " + fmtBytes(b.total) : "") +
+        '</div><div class="bar"><i style="width:' + pct + '%"></i></div></div></div>';
+    }).join("");
+  }
+}
+function load() {
+  return fetch("/api/state", { credentials: "same-origin" }).then(function (r) { return r.json(); })
+    .then(render, function () { say("The Q2 did not answer.", "bad"); });
+}
+if ($("pinform")) {
+  $("pinform").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var b = $("pinform").querySelector("button"); b.disabled = true;
+    post("/api/pin", { PIN: $("pin").value }).then(function (r) {
+      if (r.ok) { location.replace("/"); } else {
+        b.disabled = false; alert(r.error || "That is not the PIN on the Q2's screen."); }
+    }, function () { b.disabled = false; alert("The Q2 did not answer."); });
+  });
+}
+$("libbtn").addEventListener("click", function () {
+  var id = $("library").value; if (!id) return;
+  post("/api/library", { id: id }).then(function (r) {
+    say(r.message || (r.ok ? "Switched." : "The switch failed."), r.ok ? "good" : "bad"); load();
+  }, function () { say("The Q2 did not answer.", "bad"); });
+});
+$("syncbtn").addEventListener("click", function () {
+  var on = $("syncbtn").textContent !== "On";
+  post("/api/setting", { name: "sync", on: on }).then(function (r) {
+    say("Sync Progress " + (r.sync ? "On" : "Off"), "good"); load();
+  }, function () { say("The Q2 did not answer.", "bad"); });
+});
+$("autobtn").addEventListener("click", function () {
+  var on = $("autobtn").textContent !== "On";
+  post("/api/setting", { name: "autodownload", on: on }).then(function (r) {
+    say("New Books Auto-Download " + (r.autoDownload ? "On" : "Off"), "good"); load();
+  }, function () { say("The Q2 did not answer.", "bad"); });
+});
+$("outbtn").addEventListener("click", function () {
+  if (!confirm("Sign out on the Q2? Downloaded books stay on the card.")) return;
+  post("/api/signout", {}).then(function (r) {
+    say(r.message || (r.ok ? "Signed out." : "The sign-out failed."), r.ok ? "good" : "bad");
+    if (r.ok) { $("outbtn").disabled = true; }
+  }, function () { say("The Q2 did not answer.", "bad"); });
+});
+if (document.body.getAttribute("data-auth") === "1") { load(); }
+</script>
+</body>
+</html>

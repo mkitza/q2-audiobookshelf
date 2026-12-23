@@ -1,0 +1,92 @@
+# Changelog
+
+All notable changes to q2-audiobookshelf, the Audiobookshelf client for the Shanling Q2.
+Versions correspond to the milestones in [PLAN.md](PLAN.md) §16.
+
+## 0.5.0 — settings and polish
+
+### Added
+
+- **Settings** section (the seventh of at most eight sections):
+  - **Account** row (`<username> · <server host>`) and press-twice **Sign Out** (flushes pending
+    progress writes when the server answers, drops them with a log note otherwise, closes any
+    open phone page, clears credentials and the in-memory stream-fact cache, leaves downloads and
+    their records untouched).
+  - **Library** picker, shown when the server has more than one book library; the choice is
+    stored in `credentials` and the browse sections refetch immediately.
+  - **Sync Progress** On/Off toggle in `config.json`: Off stops all position PATCH, batch and
+    manual Mark as Finished traffic while the local record keeps advancing and downloads
+    continue.
+  - **New Books Auto-Download** Off/On toggle: at start and hourly, checks followed series (those
+    with at least one downloaded book) and adds missing books to the sync set through the normal
+    engine and its permission, codec, cumulative free-space and M4B-length guard rails;
+    permanent refusals are remembered for the run, space refusals are retried on the next check,
+    and books the user cancels or removes are not added back.
+  - **Manage from Your Phone**: the signed-in phone page over the same key+PIN protected QR
+    mechanism, showing account, playing book, libraries, toggles, sync queue and Sign Out.
+  - **About**: app version, server version, card space used by downloads, server address.
+  - **Log** page (newest-first, paged) and per-book **Details** page (record state, server
+    `updatedAt`, folder, track paths, missing files, or the server's facts when no record exists).
+- README with usage, install, security notes, codec list and development instructions; this
+  CHANGELOG.
+- q2-pod listing PR text: `owner/q2-audiobookshelf Audiobookshelf` above `[Games]` in
+  `sources.list` and one row in `docs/apps.md`.
+
+## 0.4.0 — playback and position sync
+
+### Added
+
+- Playback queues written whole to the firmware's `#Q2URLS/1` format with `now=1`: downloaded
+  tracks as card paths, missing tracks as loopback relay URLs in the same queue.
+- Loopback HTTP relay (`127.0.0.1`, port persisted in `config.json`) proxying the server's static
+  track route with the Bearer token attached server-side and `Range` forwarded unchanged; stream
+  activity holds standby off and survives pauses/backpressure.
+- `.now` reader and book-time mapping; `progress.json` local position store.
+- Progress PATCH policy: pause, track change and stop exactly; at most one per minute while
+  playing; automatic finished mark near the book's end.
+- Pending-position store (latest per book, cap 64) flushed in one batch at startup and hourly,
+  with finished marks.
+- **Continue** newest-record rule against the server's `lastUpdate`, without invented stamps.
+- **Playing** page for Now Playing's `more=playing` action: Download/Remove, Mark as Finished,
+  Chapters, place row.
+- Idle-exit hold while a relay stream reads.
+
+### Fixed
+
+- `.gitignore` no longer excludes `cmd/q2-audiobookshelf/downloads.go` and its test.
+
+## 0.3.0 — downloads
+
+### Added
+
+- Sync selection by hold Play/Pause on a book row or the book page's Download row.
+- Plan and preview (books, tracks, bytes, free space) with explicit **Start**.
+- One-track-at-a-time resumable download queue with 8 MB checkpointed partials, size
+  verification, temp+rename into `Audiobooks/`, pause/resume/cancel/retry, and restart on app
+  start.
+- **Downloads** live progress page and **Downloaded** offline page.
+- Playable-codec gate (mp3, aac, m4a, m4b, alac, flac, wav, ape), free-space checks, and the
+  single-file M4B length guards (warn over 15 h, confirm over 24 h).
+- Removal, re-download after server changes, hand-deleted folder detection.
+
+## 0.2.0 — browse
+
+### Added
+
+- Sign-in both ways: phone QR/PIN page with API-token or username/password, and Type It Here
+  fields; app-performed login, credential storage and start-up authorization.
+- Plain-http warning and https verification against bundled Mozilla roots.
+- **Continue**, **Library** (sort/filter, paging), **Series** and **Authors** sections with
+  64 px JPEG covers.
+- Book detail page, chapter list, series/author links and search.
+- Login rate-limit retry and friendly offline/expired-token pages.
+
+## 0.1.0 — app skeleton
+
+### Added
+
+- Card app layout (`.audiobookshelf/` with `q2app`, launcher, binary, icons) and release zip
+  build script for MIPS32 soft-float.
+- Q2SPOT/1 browse socket, status/state file, single instance, idle exit, logging with host-only
+  URLs and 256 KB rotation, Wi-Fi follow lifecycle.
+- Emulator fixtures (`contrib/emulator/absfake`).

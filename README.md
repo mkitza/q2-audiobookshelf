@@ -3,7 +3,227 @@
 An Audiobookshelf client for the Shanling Q2 running [Q2 Pod](https://github.com/DiamondBond/q2-pod):
 browse your server's audiobook libraries on the Q2, download books over Wi-Fi to the card's
 `Audiobooks/` folder, and listen offline with Q2 Pod's own resume, speed memory and chapters.
+Books that are not on the card stream through a loopback relay; the Audiobookshelf token never
+reaches the player or a URL it can log.
 
-**Status: planning.** The build plan — app architecture, UI sections, the Audiobookshelf API
-surface it uses, download/progress-sync flows, firmware contracts, constraints and milestones —
-is in [PLAN.md](PLAN.md).
+The design and roadmap are in [PLAN.md](PLAN.md); release notes in [CHANGELOG.md](CHANGELOG.md).
+
+## Requirements
+
+- A Shanling Q2 running Q2 Pod with card apps (the `q2app`/`.audiobookshelf/` layout).
+- An Audiobookshelf server (2.x tested); `http://` on a LAN works, `https://` is verified against
+  the bundled Mozilla CA roots.
+- For development: Go 1.22 or newer and Python 3 (packaging only). The app uses only Go's standard
+  library.
+
+## Install
+
+- **App Store:** once the q2-pod listing is merged, install **Audiobookshelf** from
+  **Library → App Store** on the Q2 (it installs the release zip over Wi-Fi).
+- **From the card:** unzip a release `audiobookshelf.zip` at the card's root, so it creates
+  `.audiobookshelf/` with `q2app`, `run`, `q2-audiobookshelf`, `icon.png` and `icon-40.png`.
+  The app then appears as **Audiobookshelf** under Streaming.
+
+The app keeps its state in `.audiobookshelf/` on the card and downloads media to
+`/mnt/mmc/Audiobooks/<Author>/<Book>/` — the firmware's own Audiobooks folder, so downloaded books
+also play with the app stopped, across reboots and with Wi-Fi off. Removing the app removes
+`.audiobookshelf/` but leaves `Audiobooks/` alone.
+
+## First run and sign-in
+
+With no stored sign-in the app shows two ways in:
+
+1. **Sign In from Your Phone** — press the phone row; the Q2 shows a QR code and a six-digit PIN.
+   Scan the code (or type the address and PIN). On the phone page enter the server address and
+   either an **API token** (offered first; from the server's config → users page) or your
+   username and password. The app performs the server login itself, writes `credentials`, and
+   leaves the page.
+2. **Type It Here** — server address, username and password typed on the Q2 (each field is capped
+   at 64 bytes by the firmware; this is why tokens are never typed on the device).
+
+**Security notes**
+
+- Use a **dedicated non-admin Audiobookshelf user** for the Q2. `credentials` lives on an exFAT
+  card and cannot be made private; the user's `download` permission also gates whether the app
+  offers downloads (without it books still stream).
+- `http://` is accepted for LAN servers but the password crosses the Wi-Fi unencrypted. Prefer
+  `https://` or an **API token**; the app warns once when signed in over plain http.
+- The token is only sent to the server (as `Authorization: Bearer`), never written into queue
+  files, playlists or logs (logs carry the host only).
+
+On start the stored token is re-validated with `GET /api/authorize`; a 401 returns to the sign-in
+page, and an unreachable server leaves the local sections (Downloaded, Downloads) usable.
+
+## The sections
+
+The first level swipes through **Continue**, **Library**, **Series**, **Authors**, **Downloaded**,
+**Downloads** and **Settings**.
+
+- **Continue** — in-progress books from the server (`title / Author · 43% · at 3:12:45`), podcasts
+  excluded. Pressing a book opens its page with Continue/Play at the place the newest record says.
+- **Library** — the chosen book library, paged 50 at a time; series folded into one row. Sort
+  (Recently Added, By Title, By Year) and Filter (All, In Progress, Finished, Not Started) rows.
+  The first 500 books are reachable in v1.
+- **Series** and **Authors** — the library's series in sequence order and authors sorted by name
+  (paged on the device).
+- **Downloaded** — what is on the card, from the app's records; works with the server unreachable.
+- **Downloads** — the sync queue and its plan preview.
+- **Settings** — see below.
+
+Search is the magnifying-glass row leading the browse sections (Continue, Library, Series, Authors), using
+the server's search endpoint; under Classic it stays a row. Covers are fetched as 64 px JPEGs into `/tmp/q2-audiobookshelf.art/`.
+
+## Downloading
+
+- Hold **Play/Pause** on any book row, or press **Download** on a book's page, to add/remove it
+  from the sync set (`sync.json`). A book already on the card says so; remove it from its page.
+- Opening **Downloads** shows the plan: the books, tracks and bytes to move versus the card's free
+  space, then **Start**. Nothing downloads before Start. The queue runs one track at a time, in
+  the order books were added; a running queue resumes by itself at the next app start.
+- While a queue runs the page refreshes live with progress, rate/ETA and **Pause**, **Resume** and
+  per-book **Cancel**; **Cancel all** empties the queue; **Retry failed** re-arms failed tracks.
+- Downloads are resumable: each partial file is the checkpoint, written in 8 MB synced chunks, so
+  a Wi-Fi drop, a stopped app or USB storage mid-track resumes from where it stopped. A file is
+  renamed into `Audiobooks/` only after it is complete and size-matched.
+- The codecs the Q2 can play are **mp3, aac, m4a, m4b, alac, flac, wav and ape**. A book with an
+  unplayable codec skips that track (the row says how many were not playable). Free space is
+  checked before each track.
+- A single-file **M4B/M4A** uses the firmware's chapter support. Because the firmware indexes the
+  whole file in RAM, books over **15 hours** warn before downloading and books over **24 hours**
+  need a second press to add. Multi-file books are unaffected.
+- A book deleted by hand from the card drops out of **Downloaded** and the sync set.
+
+## Listening and progress sync
+
+- Pressing **Play from start**, **Continue**, a chapter, or a track writes the firmware's URL
+  queue (`/tmp/q2-audiobookshelf.urls` + `.play`, with `now=1`). Downloaded tracks are card paths;
+  not-yet-downloaded tracks are `http://127.0.0.1:<port>/s/<itemId>/<index>` relay URLs. A mixed
+  book plays downloaded and streamed tracks in one queue. The relay proxies the server's static
+  route with the Bearer token attached server-side and forwards `Range` unchanged.
+- Streamed playback keeps the app alive: the status file holds standby off while a stream is read,
+  and Q2 Pod's `addon_wake` restarts the app for a relay URL after it was stopped.
+- **Continue** compares the server's `GET /api/me/progress/:itemId` (`lastUpdate`) with the app's
+  local record (`progress.json`): the newest wins, and a pending local write is newest by
+  construction. The app never invents a server timestamp.
+- While you listen, the app PATCHes progress on pause, track change and stop, and at most once
+  per minute while playing. A position that cannot reach the server is kept pending (one per book,
+  latest wins, at most 64 books) and flushed in one `PATCH /api/me/progress/batch/update` at the
+  next start and hourly; a finished mark rides along. Reaching the last track's end within 30 s
+  marks the book finished on the server.
+- **Progress is last-writer-wins per event, with no merging.** If two devices listen to the same
+  book, whichever wrote most recently is the position both devices open to; bookmarks/notes are
+  not merged.
+- Now Playing's **⋯** for an app queue opens the **playing** page: Download/Remove, Mark as
+  Finished, Chapters and the `Bookshelf · 43%` place row.
+- Offline listening needs no app at all once a book is downloaded: the firmware's own resume ring,
+  speed memory per book folder, and chapters work with the app stopped or after a reboot.
+
+## Settings
+
+- **Account** — `<username> · <server host>`.
+- **Sign Out** — press twice. Pending positions are flushed first when the server answers; if it
+  cannot be reached — or if Sync Progress is Off — they are dropped with a log note saying why,
+  rather than going to the next user. Any open phone page is detached at once (its keys leave
+  the state file and its socket closes), so the next phone press starts a fresh page. Sign-out
+  clears `credentials` and the in-memory stream/track-fact cache; downloaded books and their
+  records stay on the card. The next start shows the sign-in page.
+- **Library** — shown only when the server has more than one `mediaType == "book"` library. The
+  choice is stored in `credentials` as `libraryId`/`libraryName`, and the browse sections refetch
+  from it immediately.
+- **Sync Progress** — On (default) / Off. Off sends no position PATCH, no batch flush and no
+  manual Mark as Finished write; downloads are unaffected and the local record keeps advancing
+  (a Mark as Finished made while Off changes only the local flag), so Continue still works.
+  Turning it On flushes the kept position to the server; a manual finished mark made while Off
+  is not carried back.
+- **New Books Auto-Download** — Off (default) / On. At app start and hourly, the app looks at the
+  book libraries' series. Any series you have already downloaded a book from is followed; books
+  in it that are neither on the card nor queued are added to the sync set automatically. They wait
+  for the next **Start**, or join a queue that is already running. The same guard rails apply:
+  no permission, no playable track, a single-file M4B over 24 hours, or not enough free space
+  skips the book (with a log note); a long M4B over 15 hours is added with a warning note. The
+  free-space check reserves the bytes already queued in the same pass, and a book refused for
+  space is tried again on the next check. A permanent refusal (codec or M4B length) is not
+  retried every hour (toggle Off/On or restart to retry), and a book you cancel or remove from
+  the card is not auto-added again for the rest of the run. A book's first listed series is the
+  one followed, matched by series name.
+- **Manage from Your Phone** — opens the same key + PIN protected QR page as sign-in, now showing
+  the signed-in management page: the account and playing book, pending count, the library picker,
+  the two toggles, the sync queue with progress, and Sign Out. The page listens only while the QR
+  page is open on the Q2 (it stops about five seconds after you leave it) and is protected by a
+  new key and PIN each time.
+- **About** — the app version, the server's version (from the public `/status`), the card space
+  used by the app's downloaded records, and the server address (host only).
+- **Log** — the app's rotated log (`.audiobookshelf/log.txt`, newest first, paged 24 lines at a
+  time). The log records operations and hosts, never tokens or passwords.
+- **Details** — on a book page and on a downloaded book's page: the local record's state, server
+  `updatedAt`, folder, and every track's card path (or `not on card`); for a book with no record,
+  what the server reports instead.
+
+## Files on the card
+
+```
+.audiobookshelf/
+  q2app, run, q2-audiobookshelf, icon.png, icon-40.png   installed app
+  credentials        server, token, user, chosen library (removed on sign-out)
+  config.json        idle_minutes, relay_port, sync_off, auto_download
+  books.json         per-book manifest records and what landed on the card
+  sync.json          the download sync set (add order)
+  progress.json      per-book local position / pending write
+  partial/           in-flight download partials (the checkpoint)
+  log.txt            rotated app log (256 KB)
+Audiobooks/<Author>/<Book>/...   downloaded tracks and cover.jpg
+```
+
+All card writes are whole-file temp + rename.
+Runtime files live in `/tmp/q2-audiobookshelf.*`: `browse.sock` (Q2SPOT/1),
+`control.sock`, `state`, `urls`/`play`/`now` (the firmware queue) and `art/` (covers).
+
+## Development
+
+```sh
+go test -race -count=1 ./...        # unit and fake-server tests
+go vet ./...
+openspec validate --all --strict    # the change/spec workflow, when openspec is installed
+./contrib/shanlingq2/build.sh       # stages the card folder and zips target/shanlingq2/
+python3 contrib/shanlingq2/test_launcher.py
+```
+
+`build.sh` cross-compiles `GOOS=linux GOARCH=mipsle GOMIPS=softfloat`, sets the MIPS
+`nan2008` ABI flag in `package.py`, and writes
+`target/shanlingq2/q2-audiobookshelf-vX.Y-ZZZZZZZ.zip` plus `audiobookshelf.zip` (the name a
+release attaches). Release notes for 0.1–0.5 are in [CHANGELOG.md](CHANGELOG.md).
+
+For manual checks without a server, `contrib/emulator/absfake` is a small stand-in
+Audiobookshelf server with fixtures (`go run ./contrib/emulator/absfake -addr :8099`); see
+`contrib/emulator/run_emulator.py`.
+
+Optional read-only integration tests against a real server (set the server URL and a token; the
+tests do not change library data):
+
+```sh
+Q2ABS_INTEG=http://your-server:28086 Q2ABS_TOKEN=<api-token> \
+  go test -run Integ ./internal/abs/ -v
+```
+
+### Layout
+
+- `cmd/q2-audiobookshelf/` — main, Q2SPOT pages (sections, book, downloads, playing, settings),
+  sign-in and phone management pages, playback wiring.
+- `internal/abs/` — Audiobookshelf HTTP client (login, libraries, items, search, covers, progress,
+  stream range).
+- `internal/library/` — credentials, records (`books.json`), manifest cache, cover art, store
+  cache and the library views.
+- `internal/sync/` — download engine: sync set, plan/preview, resumable runner, guard rails,
+  auto-download add.
+- `internal/playback/` — `.urls` queue writer, `.now` parser, book-time mapping, `progress.json`,
+  PATCH policy, pending store, Continue, Revive.
+- `internal/relay/` — loopback stream relay with Range pass-through and idle/backpressure guard.
+- `internal/q2spot/`, `internal/q2/`, `internal/qr/`, `internal/tlsroots/` — Q2SPOT protocol, card
+  state/logger, QR encoder, CA bundle.
+- `contrib/` — Q2 build/packaging, launcher test, emulator fixtures.
+
+## Limits (v1)
+
+Podcasts, ebook files, listening-session upload, sleep timer, collections, stream cache and
+offline bookmark UI are out of scope; see PLAN.md §13. There is no background sync when the app
+is not started by Q2 Pod's own lifecycle (Wi-Fi-up and an active stream restart it).

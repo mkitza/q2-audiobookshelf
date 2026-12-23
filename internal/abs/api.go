@@ -112,6 +112,20 @@ func (c *Client) Authorize(ctx context.Context) (AuthorizeResult, error) {
 	return out, nil
 }
 
+// ServerStatus is GET /status's public reply: the server's version and whether it is set up.
+type ServerStatus struct {
+	App           string `json:"app"`
+	ServerVersion string `json:"serverVersion"`
+	IsInit        bool   `json:"isInit"`
+}
+
+// Status reads the server's public status endpoint — no auth needed — for its version.
+func (c *Client) Status(ctx context.Context) (ServerStatus, error) {
+	var out ServerStatus
+	err := c.do(ctx, "GET", "/status", nil, nil, &out)
+	return out, err
+}
+
 // Libraries lists the server's libraries.
 func (c *Client) Libraries(ctx context.Context) ([]Library, error) {
 	var out struct {

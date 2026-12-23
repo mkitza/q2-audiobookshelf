@@ -28,19 +28,19 @@ import (
 	"q2-audiobookshelf/internal/sync"
 )
 
-const version = "q2-v0.2.0"
+const version = "q2-v0.5.0"
 
 // The store's HTTP timeout. A Q2SPOT reply is due within the firmware's 15 s (q2spot.Timeout), so
 // one server ask fits comfortably and a list's whole reply is fetched pages ahead where needed.
 const httpTimeout = 8 * time.Second
 
-// settings is .audiobookshelf/config.json. Later changes hold the settings rows here; the file
-// a 0.1 install wrote stays readable by what follows.
+// settings is .audiobookshelf/config.json: the idle rule, the relay's port, and the two
+// Settings toggles. The file a 0.1 install wrote stays readable by what follows.
 type settings struct {
-	IdleMinutes int `json:"idle_minutes"` // stop by itself after this long unused (0: never)
-	// RelayPort is the stream relay's port, picked free at the first run and kept so queue
-	// URLs stay valid across restarts (0 until the first run picked one).
-	RelayPort int `json:"relay_port,omitempty"`
+	IdleMinutes  int  `json:"idle_minutes"`            // stop by itself after this long unused (0: never)
+	RelayPort    int  `json:"relay_port,omitempty"`    // the stream relay's port, picked free at the first run
+	SyncOff      bool `json:"sync_off,omitempty"`      // Sync Progress Off: no position write-backs
+	AutoDownload bool `json:"auto_download,omitempty"` // New Books Auto-Download On (default Off)
 }
 
 type options struct {
@@ -65,6 +65,8 @@ type app struct {
 	lastQuery                                    string                        // the search box's last term, its next prefill
 	httpNote                                     bool                          // signed in over http: the sections' once banner
 	rmArm                                        map[string]time.Time          // a Remove row's first presses
+	autoMu                                       stdsync.Mutex                 // one auto-download check at a time
+	autoMuted, autoRefused, autoLogged           map[string]bool               // auto-download's per-run memory
 	playRecs                                     map[string]library.BookRecord // track facts for books never downloaded
 	quit                                         chan struct{}
 	once                                         stdsync.Once
@@ -158,6 +160,9 @@ func start(o options) (*app, error) {
 				log.Printf("queue: %v", err)
 			}
 		}
+		// Auto-download runs after the resume decision: a book it adds waits for the next
+		// Start unless a queue is already running.
+		a.autoDownloadCheck()
 	}()
 	// The hourly flush: a position that parked while the network was down tries again even if
 	// the user never opens the app again — this run just sits in the pocket playing a book.
@@ -170,6 +175,7 @@ func start(o options) (*app, error) {
 				return
 			case <-h.C:
 				a.player.FlushPending(context.Background())
+				a.autoDownloadCheck()
 			}
 		}
 	}()
@@ -215,9 +221,35 @@ func (a *app) wirePlayback(o options) {
 	}
 	a.player.Record = a.playRecord
 	a.player.ByPath = a.engine.RecordByPath
+	a.player.SyncOn = a.syncOn
 	a.player.RelayURL = func(itemID string, index int) string {
 		return playback.RelayAddr(a.relayPort(), itemID, index)
 	}
+}
+
+// syncOn is Sync Progress's On/Off: the player's write switch (Off = no PATCH, no batch).
+func (a *app) syncOn() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !a.set.SyncOff
+}
+
+// autoDownloadOn is New Books Auto-Download's On/Off (default Off).
+func (a *app) autoDownloadOn() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.set.AutoDownload
+}
+
+// changeSetting applies fn to the settings and writes config.json; it returns the new file's
+// contents as stored.
+func (a *app) changeSetting(fn func(*settings)) settings {
+	a.mu.Lock()
+	fn(&a.set)
+	s := a.set
+	a.mu.Unlock()
+	saveSettings(a.opts.dir, s)
+	return s
 }
 
 // relayPort is the relay's port, 0 when it never listened — a queue written then streams

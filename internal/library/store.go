@@ -245,6 +245,75 @@ func (s *Store) SetLibraryView(sort, filter string) {
 	}
 }
 
+// BookLibraries lists the server's audiobook libraries (mediaType == "book"), cached for the
+// minute like the other metadata asks. The Library picker shows them when there is more than one.
+func (s *Store) BookLibraries(ctx context.Context) ([]abs.Library, error) {
+	c := s.Client()
+	if c == nil {
+		return nil, ErrNoCredentials
+	}
+	return get(s, "booklibraries", func() ([]abs.Library, error) {
+		all, err := c.Libraries(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var out []abs.Library
+		for _, l := range all {
+			if l.MediaType == "book" {
+				out = append(out, l)
+			}
+		}
+		return out, nil
+	})
+}
+
+// SetLibrary switches which book library the app browses: the choice is stored in credentials
+// (libraryId, libraryName) and every cached page is dropped, so the next ask reads the new
+// library at once. A library the server doesn't list as a book library is refused.
+func (s *Store) SetLibrary(ctx context.Context, id string) (abs.Library, error) {
+	libs, err := s.BookLibraries(ctx)
+	if err != nil {
+		return abs.Library{}, err
+	}
+	var chosen *abs.Library
+	for i := range libs {
+		if libs[i].ID == id {
+			chosen = &libs[i]
+			break
+		}
+	}
+	if chosen == nil {
+		return abs.Library{}, errors.New("no such book library on the server")
+	}
+	s.mu.Lock()
+	creds := s.creds
+	creds.LibraryID, creds.LibraryName = chosen.ID, chosen.Name
+	s.mu.Unlock()
+	if err := SaveCredentials(s.Dir, creds); err != nil {
+		return abs.Library{}, err
+	}
+	s.mu.Lock()
+	s.creds = creds
+	s.cache = map[string]cacheEntry{}
+	s.mu.Unlock()
+	return *chosen, nil
+}
+
+// ServerVersion is the server's own version word (GET /status, no auth needed).
+func (s *Store) ServerVersion(ctx context.Context) (string, error) {
+	c := s.Client()
+	if c == nil {
+		return "", ErrNoCredentials
+	}
+	return get(s, "serverversion", func() (string, error) {
+		st, err := c.Status(ctx)
+		if err != nil {
+			return "", err
+		}
+		return st.ServerVersion, nil
+	})
+}
+
 // LibraryView is the Library section's sort and filter.
 func (s *Store) LibraryView() (string, string) {
 	s.mu.Lock()
@@ -282,6 +351,23 @@ func (s *Store) SeriesPage(ctx context.Context, page int) (abs.SeriesList, error
 // Series lists the library's series, one page. (SeriesPage's older name.)
 func (s *Store) Series(ctx context.Context, page int) (abs.SeriesList, error) {
 	return s.SeriesPage(ctx, page)
+}
+
+// AllSeries lists the current library's series with their books, walking the pages (bounded at
+// ten, the Library's own walk): the auto-download check wants every followed series at once.
+func (s *Store) AllSeries(ctx context.Context) ([]abs.SeriesRef, error) {
+	var out []abs.SeriesRef
+	for page := 0; page < 10; page++ {
+		sl, err := s.Series(ctx, page)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sl.Results...)
+		if len(sl.Results) < pageLimit {
+			break
+		}
+	}
+	return out, nil
 }
 
 // SeriesBooks is one series' books in the server's order (sequence): the books the series list

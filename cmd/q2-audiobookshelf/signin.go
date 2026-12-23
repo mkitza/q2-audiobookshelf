@@ -21,6 +21,9 @@ import (
 //go:embed signin.html
 var signinHTML []byte
 
+//go:embed manage.html
+var manageHTML []byte
+
 const (
 	signinCookie   = "q2abs"
 	signinTimeout  = 10 * time.Minute
@@ -46,7 +49,9 @@ func listenTCP(port int) (net.Listener, int) {
 // coming back after a gap) — behind a one-time key (in the QR code) or the PIN shown on the Q2,
 // kept in an HttpOnly SameSite=Strict cookie. POSTs need X-Q2: 1. The app itself performs the
 // login (the store's), so the server URL handling, TLS rules and error words are the app's,
-// whoever types them. Structured after q2-subsonic's sign-in page (github.com/andsuor/q2-subsonic).
+// whoever types them. The same page machinery, in manage mode, is Settings' Manage from Your
+// Phone: signed in, it shows the account, the library picker, the sync queue and the toggles.
+// Structured after q2-subsonic's sign-in page (github.com/andsuor/q2-subsonic).
 type signin struct {
 	a *app
 
@@ -65,6 +70,7 @@ type signin struct {
 	lockout  time.Time
 	ok       bool
 	msg      string
+	manage   bool              // the signed-in management page (Settings' Manage from Your Phone)
 	shown    map[string]string // the QR page's keys as start wrote them
 }
 
@@ -86,10 +92,16 @@ func (s *signin) keys() map[string]string {
 	return out
 }
 
-// start opens the page and writes the QR code and PIN to the state file. It does nothing while
-// already open; the key and PIN are new each time, so a scan of an earlier page's code signs in to
-// nothing.
-func (s *signin) start(port int) {
+// start opens the sign-in page and writes the QR code and PIN to the state file. It does nothing
+// while already open; the key and PIN are new each time, so a scan of an earlier page's code signs
+// in to nothing.
+func (s *signin) start(port int) { s.startMode(port, false) }
+
+// startManage opens the signed-in management page: the same key + PIN protection and lifetime,
+// showing the account, the library picker, the sync queue and the two toggles.
+func (s *signin) startManage(port int) { s.startMode(port, true) }
+
+func (s *signin) startMode(port int, manage bool) {
 	s.mu.Lock()
 	if s.ln != nil {
 		s.mu.Unlock()
@@ -102,14 +114,21 @@ func (s *signin) start(port int) {
 		s.a.writeState()
 		return
 	}
-	s.ln, s.done = ln, make(chan struct{})
+	s.ln, s.done, s.manage = ln, make(chan struct{}), manage
 	s.key, s.pin = q2.Key(16), q2.PIN(6)
 	s.deadline = time.Now().Add(signinTimeout)
 	s.fails, s.lockout, s.ok, s.msg = 0, time.Time{}, false, ""
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.index)
 	mux.HandleFunc("POST /api/pin", s.pinAuth)
-	mux.HandleFunc("POST /api/signin", s.signin)
+	if manage {
+		mux.HandleFunc("GET /api/state", s.manageState)
+		mux.HandleFunc("POST /api/signout", s.manageSignOut)
+		mux.HandleFunc("POST /api/library", s.manageLibrary)
+		mux.HandleFunc("POST /api/setting", s.manageSetting)
+	} else {
+		mux.HandleFunc("POST /api/signin", s.signin)
+	}
 	// Any LAN host can reach the page: bound the request sizes, the times and the open
 	// connections, so none can pin the Q2's memory or file descriptors.
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second,
@@ -127,7 +146,11 @@ func (s *signin) start(port int) {
 	}()
 	go s.watch(s.done)
 
-	kv := map[string]string{"pin": s.pin, "note": "Scan with your phone"}
+	note := "Scan with your phone"
+	if manage {
+		note = "Scan to manage"
+	}
+	kv := map[string]string{"pin": s.pin, "note": note}
 	addr := s.ip
 	if addr == nil {
 		addr = q2.LocalIP
@@ -179,22 +202,45 @@ func (s *signin) watch(done chan struct{}) {
 // file): keep the code and address, drop the PIN, and say what happened. Left any other way — the
 // user backed out of the QR page — the keys go entirely.
 func (s *signin) stop() {
+	if srv := s.detach(); srv != nil {
+		shutdownPage(srv)
+	}
+}
+
+// stopAsync detaches the page synchronously — no listener is active and the keys are gone the
+// moment it returns — and closes the socket in the background: for a caller inside the page's
+// own handler (the manage page's Sign Out), where a synchronous Shutdown would wait for the
+// reply that has not been sent yet.
+func (s *signin) stopAsync() {
+	if srv := s.detach(); srv != nil {
+		go shutdownPage(srv)
+	}
+}
+
+// detach clears the page's bookkeeping and returns the server to close, or nil when nothing was
+// listening. The page's keys leave the state file before it returns.
+func (s *signin) detach() *http.Server {
 	s.mu.Lock()
 	if s.ln == nil {
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	srv := s.srv
+	manage := s.manage
 	s.ln, s.srv = nil, nil
 	close(s.done)
 	var kv map[string]string
-	if s.ok || s.msg == signinTimedOut {
+	if !manage && (s.ok || s.msg == signinTimedOut) {
 		kv = map[string]string{"addr": s.shown["addr"], "qr": s.shown["qr"], "qrsize": s.shown["qrsize"],
 			"note": s.msg + " · Press Return"}
 	}
 	s.shown = kv
 	s.mu.Unlock()
 	s.a.writeState()
+	return srv
+}
+
+func shutdownPage(srv *http.Server) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if srv.Shutdown(ctx) != nil {
@@ -265,9 +311,14 @@ func (s *signin) index(w http.ResponseWriter, r *http.Request) {
 			code = http.StatusTooManyRequests
 		}
 	}
-	page := signinHTML
+	s.mu.Lock()
+	page, manage := signinHTML, s.manage
+	s.mu.Unlock()
+	if manage {
+		page = manageHTML
+	}
 	if !s.authed(r) {
-		page = []byte(strings.Replace(string(signinHTML), `data-auth="1"`, `data-auth="0"`, 1))
+		page = []byte(strings.Replace(string(page), `data-auth="1"`, `data-auth="0"`, 1))
 		if code == http.StatusOK {
 			code = http.StatusUnauthorized
 		}

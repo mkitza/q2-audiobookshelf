@@ -28,7 +28,11 @@ func (a *app) background() context.Context { return context.Background() }
 // syncAdd is a hold Play/Pause on a book row: the book joins or leaves the sync set, and the
 // toast names what happened.
 func (a *app) syncAdd(id string) q2spot.Reply {
-	return q2spot.Reply{Message: a.engine.Toggle(a.background(), id)}
+	msg := a.engine.Toggle(a.background(), id)
+	if msg == "Removed from Sync" {
+		a.autoMute(id) // the user took it out: auto-download leaves it out
+	}
+	return q2spot.Reply{Message: msg}
 }
 
 // downloadsPage is the queue: the plan's preview and Start when stopped, live progress rows
@@ -183,7 +187,8 @@ func (a *app) dbookPage(id string) q2spot.Reply {
 		actCtx("dplay", "Play from start", "", id),
 		actCtx("dremove", "Remove", "From the card — press twice", id),
 		list("dtracks", "Chapters", plural(len(rec.Tracks), "track"), id),
-		actCtx("dredownload", "Re-download", "Check the server for changes", id))
+		actCtx("dredownload", "Re-download", "Check the server for changes", id),
+		list("details", "Details", "Record, paths, server updated", id))
 	if rec.Finished {
 		rows = append(rows, actCtx("dmark", "Mark not finished", "", id+" 0"))
 	} else {
@@ -267,11 +272,15 @@ func (a *app) syncResume(id string) q2spot.Reply {
 // syncCancel takes a book out of the queue; a running download of it stops after its current
 // track.
 func (a *app) syncCancel(id string) q2spot.Reply {
+	a.autoMute(id) // a book taken out of the queue stays out of auto-download
 	a.engine.Cancel(id)
 	return q2spot.Reply{Message: "Removed from Sync"}
 }
 
 func (a *app) syncStop() q2spot.Reply {
+	for _, id := range a.engine.Set() {
+		a.autoMute(id)
+	}
 	a.engine.CancelAll()
 	return q2spot.Reply{Message: "Queue cleared"}
 }
@@ -298,13 +307,26 @@ func (a *app) dremove(id string) q2spot.Reply {
 	if !fresh {
 		return q2spot.Reply{Message: "Press again to remove"}
 	}
-	return q2spot.Reply{Message: a.engine.RemoveBook(id)}
+	msg := a.engine.RemoveBook(id)
+	if strings.HasPrefix(msg, "Removed ") {
+		a.autoMute(id) // a book removed from the card is not auto-downloaded back
+	}
+	return q2spot.Reply{Message: msg}
 }
 
 // dmark sets the book's finished flag on the server; the record follows so the row's label
 // flips without another ask.
 func (a *app) dmark(id, flag string) q2spot.Reply {
 	finished := flag == "1"
+	if !a.syncOn() {
+		// Sync Progress Off: no server write at all — the local record's flag changes,
+		// and turning the switch On does not carry a manual mark back.
+		a.engine.SetFinished(id, finished)
+		if finished {
+			return q2spot.Reply{Message: "Marked finished · Sync Progress is Off"}
+		}
+		return q2spot.Reply{Message: "Marked not finished · Sync Progress is Off"}
+	}
 	c := a.store.Client()
 	if c == nil {
 		return q2spot.Reply{Message: "The server is unreachable"}

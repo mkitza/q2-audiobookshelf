@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -15,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	stdsync "sync"
 	"testing"
@@ -35,12 +37,19 @@ type browseFke struct {
 	slow   map[string]int  // "/s/item/..." file → milliseconds to hold the answer
 	served []string        // the track files handed out, in order
 	marks  map[string]bool // PATCHed isFinished, per item
+
+	secondLib  bool              // serve two book libraries (lib_b and lib_c)
+	seriesBody string            // when set, the /series response instead of the default
+	extraItems map[string]string // item id → expanded JSON, overrides item()
+	libAsked   map[string]int    // library id → items asks
+	progress   []string          // progress writes: "PATCH <id> <time>" or "BATCH <n>"
+	batches    int               // batch flushes
 }
 
 func newBrowseFke(t *testing.T) *browseFke {
 	t.Helper()
 	f := &browseFke{covers: map[string]int{}, Items: map[string]int{},
-		slow: map[string]int{}, marks: map[string]bool{}}
+		slow: map[string]int{}, marks: map[string]bool{}, libAsked: map[string]int{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
@@ -48,15 +57,39 @@ func newBrowseFke(t *testing.T) *browseFke {
 			w.Write([]byte(`{"user":{"id":"usr_9","username":"me","token":"jwt-1"}}`))
 		case p == "/api/authorize":
 			w.Write([]byte(`{"user":{"id":"usr_9","username":"me"}}`))
-		case strings.HasPrefix(p, "/api/me/progress/"):
+		case p == "/status":
+			fmt.Fprint(w, `{"app":"audiobookshelf","serverVersion":"2.38.0","isInit":true}`)
+		case p == "/api/me/progress/batch/update":
+			var updates []json.RawMessage
+			json.NewDecoder(r.Body).Decode(&updates)
 			f.mu.Lock()
-			f.marks[strings.TrimPrefix(p, "/api/me/progress/")] = r.Method == "PATCH"
+			f.batches++
+			f.progress = append(f.progress, "BATCH "+strconv.Itoa(len(updates)))
+			f.mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		case strings.HasPrefix(p, "/api/me/progress/"):
+			id := strings.TrimPrefix(p, "/api/me/progress/")
+			f.mu.Lock()
+			f.marks[id] = r.Method == "PATCH"
+			if r.Method == "PATCH" {
+				var body struct {
+					CurrentTime float64 `json:"currentTime"`
+				}
+				json.NewDecoder(r.Body).Decode(&body)
+				f.progress = append(f.progress, "PATCH "+id+" "+strconv.FormatFloat(body.CurrentTime, 'f', -1, 64))
+			}
 			f.mu.Unlock()
 			w.WriteHeader(http.StatusOK)
 		case strings.HasPrefix(p, "/s/item/"):
 			f.serveTrack(w, strings.TrimPrefix(p, "/s/item/"))
 		case p == "/api/libraries":
-			fmt.Fprint(w, `{"libraries":[{"id":"lib_b","name":"Audiobooks","mediaType":"book"}]}`)
+			if f.secondLib {
+				fmt.Fprint(w, `{"libraries":[{"id":"lib_b","name":"Audiobooks","mediaType":"book"},`+
+					`{"id":"lib_c","name":"Audiobooks DE","mediaType":"book"},`+
+					`{"id":"lib_p","name":"Podcasts","mediaType":"podcast"}]}`)
+			} else {
+				fmt.Fprint(w, `{"libraries":[{"id":"lib_b","name":"Audiobooks","mediaType":"book"}]}`)
+			}
 		case p == "/api/me/items-in-progress":
 			w.Write([]byte(`[{` +
 				`"libraryItem":{"id":"li_1","mediaType":"book","media":{"metadata":{` +
@@ -67,6 +100,11 @@ func newBrowseFke(t *testing.T) *browseFke {
 		case strings.HasSuffix(p, "/items"):
 			f.mu.Lock()
 			f.Items[r.URL.RawQuery]++
+			if i := strings.Index(p, "/api/libraries/"); i == 0 {
+				if j := strings.Index(p[len("/api/libraries/"):], "/items"); j > 0 {
+					f.libAsked[p[len("/api/libraries/"):len("/api/libraries/")+j]]++
+				}
+			}
 			f.mu.Unlock()
 			f.items(w, r.URL.Query().Get("page"))
 		case strings.HasSuffix(p, "/series"):
@@ -144,6 +182,14 @@ func (f *browseFke) items(w http.ResponseWriter, page string) {
 // series is the library's series: page 0 Expanse with its two books, later pages empty.
 func (f *browseFke) series(w http.ResponseWriter, page string) {
 	w.Header().Set("Content-Type", "application/json")
+	if f.seriesBody != "" {
+		if page != "0" && page != "" {
+			fmt.Fprint(w, `{"results":[]}`)
+			return
+		}
+		fmt.Fprint(w, f.seriesBody)
+		return
+	}
 	if page != "0" && page != "" {
 		fmt.Fprint(w, `{"results":[]}`)
 		return
@@ -215,7 +261,13 @@ func (f *browseFke) servedTracks() []string {
 // item is one item expanded, with the user's progress and the chapters li_1 and li_2 carry.
 func (f *browseFke) item(w http.ResponseWriter, id string) {
 	w.Header().Set("Content-Type", "application/json")
+	if body, ok := f.extraItems[id]; ok {
+		fmt.Fprint(w, body)
+		return
+	}
 	switch id {
+	case "li_5", "li_6":
+		f.downloadable(w, id)
 	case "li_1":
 		fmt.Fprint(w, `{"id":"li_1","mediaType":"book","media":{"duration":36000,"size":`+
 			`300000000,"metadata":{"title":"A Fire Upon the Deep","subtitle":"A novel",`+
@@ -323,10 +375,10 @@ func TestSectionsReply(t *testing.T) {
 	fke := newBrowseFke(t)
 	a := signedApp(t, fke)
 	r := a.device(q2spot.Request{ID: "1", Op: "menu"})
-	if r.Message != "sections" || len(r.Rows) != 6 {
+	if r.Message != "sections" || len(r.Rows) != 7 {
 		t.Fatalf("root: %+v", r)
 	}
-	for i, want := range []string{"Continue", "Library", "Series", "Authors", "Downloaded", "Downloads"} {
+	for i, want := range []string{"Continue", "Library", "Series", "Authors", "Downloaded", "Downloads", "Settings"} {
 		row := r.Rows[i]
 		if row.Kind != "list" || row.URI != "menu" || row.Title != want ||
 			row.Context != strings.ToLower(want) {

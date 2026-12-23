@@ -111,7 +111,8 @@ var ops = []string{"menu", "signin", "fldserver", "flduser", "fldpass", "signinh
 	"book", "chapters", "seriesbooks", "authorbooks", "libsort", "libsortset", "libfilter",
 	"libfilterset", "syncadd", "syncstart", "syncpause", "syncresume", "synccancel", "syncstop",
 	"syncretry", "dbook", "dtracks", "dcontinue", "dplay", "dmark", "dremove", "dredownload",
-	"chapterplay", "dtrackplay", "playing", "stop"}
+	"chapterplay", "dtrackplay", "playing", "signout", "togsync", "togauto", "librarypick",
+	"libset", "manage", "about", "log", "details", "stop"}
 
 // actCtx is an action row that carries an argument in its context.
 func actCtx(op, title, sub, ctx string) q2spot.Row {
@@ -202,6 +203,28 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 		return a.playTrack(id, arg)
 	case "playing": // Now Playing's ⋯ while one of the app's queues plays: no arguments
 		return a.playingPage()
+	case "signout":
+		return a.signOut()
+	case "togsync":
+		return a.toggleSync()
+	case "togauto":
+		return a.toggleAuto()
+	case "librarypick":
+		return a.libraryPickPage()
+	case "libset":
+		return a.librarySet(req.Arg(0))
+	case "manage": // the signed-in phone page (Settings' Manage from Your Phone)
+		a.mu.Lock()
+		a.lastMenu = time.Now() // pressed on Settings: its next refresh is no QR-page-left gap
+		a.mu.Unlock()
+		a.signin.startManage(signinPort)
+		return q2spot.Reply{Message: "Press again for the QR code"}
+	case "about":
+		return a.aboutPage()
+	case "log":
+		return a.logPage(req.Arg(0))
+	case "details":
+		return a.detailsPage(req.Arg(0))
 	case "dmark": // the row's context is "<id> <1|0>": one op, the flag riding with the id
 		id, flag := req.Arg(0), ""
 		if i := strings.LastIndex(req.Arg(0), " "); i >= 0 {
@@ -232,10 +255,10 @@ func (a *app) menu(sec, cursor string) q2spot.Reply {
 		a.httpNote = false // the warning banner had its once
 	}
 	a.mu.Unlock()
+	if gap > qrLeftAfter && a.signin.active() {
+		a.signin.stop() // the QR page was left: nothing listens once the user has gone
+	}
 	if !signedIn {
-		if gap > qrLeftAfter && a.signin.active() {
-			a.signin.stop() // the QR page was left: nothing listens once the user has gone
-		}
 		if sec != "" {
 			return q2spot.Fail(q2spot.Login, "Signed out — press Return and sign in again")
 		}
@@ -342,6 +365,7 @@ func (a *app) sections() q2spot.Reply {
 		list("menu", "Authors", "", "authors"),
 		list("menu", "Downloaded", "", "downloaded"),
 		list("menu", "Downloads", "", "downloads"),
+		list("menu", "Settings", "", "settings"),
 	}
 	a.mu.Lock()
 	note := a.httpNote
@@ -391,6 +415,8 @@ func (a *app) section(sec, cursor string) q2spot.Reply {
 		return a.downloadedPage()
 	case "downloads":
 		return a.downloadsPage()
+	case "settings":
+		return a.settingsPage()
 	}
 	return q2spot.Fail(q2spot.Bad, "No such section")
 }
@@ -921,6 +947,12 @@ func (a *app) bookPage(id string) q2spot.Reply {
 	} else {
 		rows = append(rows, actCtx("syncadd", "Download", "To the card's Audiobooks", id))
 	}
+	if p != nil && p.IsFinished {
+		rows = append(rows, actCtx("dmark", "Mark not finished", "On the server", id+" 0"))
+	} else {
+		rows = append(rows, actCtx("dmark", "Mark as Finished", "On the server", id+" 1"))
+	}
+	rows = append(rows, list("details", "Details", "Record, paths, server updated", id))
 	return q2spot.Reply{Rows: rows}
 }
 
