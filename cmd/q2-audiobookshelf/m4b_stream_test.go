@@ -72,17 +72,24 @@ func TestStreamM4BTooLong(t *testing.T) {
 	memAvailableKB = func() int64 { return 60 * 1024 }
 
 	a := m4bApp(t, testM4B(3150955))
-	rec := library.BookRecord{ID: "li_m4b", Title: "A Little Hatred", Duration: 73163,
-		Tracks: []library.Track{{Index: 1, Ext: ".m4b", ContentURL: "/api/items/li_m4b/file/1"}}}
+	// A 20 h streamed M4B is refused even with plenty of memory: over the 15 h stream line.
+	rec := library.BookRecord{ID: "li_long", Title: "A Little Hatred", Duration: 73163,
+		Tracks: []library.Track{{Index: 1, Ext: ".m4b", ContentURL: "/api/items/li_long/file/1"}}}
 	book := playback.RecordFrom(rec, a.player.RelayURL)
-
+	memAvailableKB = func() int64 { return 512 * 1024 }
 	if !a.streamM4BTooLong(rec, book) {
-		t.Fatal("20 h streamed M4B was allowed with 60 MB free")
+		t.Fatal("20 h streamed M4B was allowed with 512 MB free")
 	}
-	// Plenty of memory: allowed.
+	// Under 15 h the actual sample count decides: 3.15 M samples need ~100 MB with the spare.
+	rec.Duration = 14 * 3600
+	book = playback.RecordFrom(rec, a.player.RelayURL)
+	memAvailableKB = func() int64 { return 60 * 1024 }
+	if !a.streamM4BTooLong(rec, book) {
+		t.Fatal("long-index streamed M4B was allowed with 60 MB free")
+	}
 	memAvailableKB = func() int64 { return 512 * 1024 }
 	if a.streamM4BTooLong(rec, book) {
-		t.Fatal("20 h streamed M4B refused with 512 MB free")
+		t.Fatal("fitting streamed M4B refused with 512 MB free")
 	}
 	// A downloaded file plays from the card, where q2-pod's own local check governs it.
 	memAvailableKB = func() int64 { return 60 * 1024 }

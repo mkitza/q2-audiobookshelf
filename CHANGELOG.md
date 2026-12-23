@@ -41,8 +41,9 @@ Versions correspond to the milestones in [PLAN.md](PLAN.md) §16.
   seconds. A plain `OK` is now a delivered write with no server stamp.
 - Streaming a very long single-file M4B no longer stalls the Q2 at 0:00 and makes the device
   unresponsive: the firmware's local-file sample-index memory guard does not see a relay URL,
-  so the app now checks the MP4 sample count over HTTP Range against `MemAvailable` before
-  queuing the stream and refuses with “Too long to play on the Q2 — split it into parts”.
+  so the app now refuses a streamed single-file M4B over 15 hours outright and checks shorter
+  ones' MP4 sample count over HTTP Range against `MemAvailable` before queuing, with “Too long
+  to play on the Q2 — split it into parts” and a log line of the sample count and memory.
 
 ## 0.4.0 — playback and position sync
 

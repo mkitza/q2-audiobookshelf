@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -47,9 +48,19 @@ type BookRecord struct {
 	Files     []string  `json:"files,omitempty"`  // what the app wrote: tracks, then cover.jpg
 }
 
-// SingleFile is whether the book is one M4B/M4A file, named by its title alone.
+// SingleFile is whether the book is one M4B/M4A file, named by its title alone. The extension
+// comes from the manifest's metadata.ext; a server or record that left it empty falls back to
+// the file name, so a long single-file M4B cannot slip past the length and memory guards.
 func (r BookRecord) SingleFile() bool {
-	return len(r.Tracks) == 1 && (r.Tracks[0].Ext == ".m4b" || r.Tracks[0].Ext == ".m4a")
+	if len(r.Tracks) != 1 {
+		return false
+	}
+	ext := r.Tracks[0].Ext
+	if ext == "" {
+		ext = filepath.Ext(r.Tracks[0].Filename)
+	}
+	ext = strings.ToLower(ext)
+	return ext == ".m4b" || ext == ".m4a"
 }
 
 // Books is the books.json set, by item id.

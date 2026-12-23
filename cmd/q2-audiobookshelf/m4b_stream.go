@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"log"
 	"os"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"q2-audiobookshelf/internal/library"
 	"q2-audiobookshelf/internal/playback"
+	"q2-audiobookshelf/internal/sync"
 )
 
 const (
@@ -66,10 +68,18 @@ func m4bIndexTooLong(samples uint64, availKB int64) bool {
 }
 
 // streamM4BTooLong reports whether a book about to play would be a single-file M4B streamed
-// over the relay whose sample index will not fit the Q2's memory.
+// over the relay whose sample index will not fit the Q2's memory. Over 15 hours is refused
+// outright: that is the app's download warning line, and on the device a streamed book near it
+// has no firmware check to stop it, even when MemAvailable still reads high before the player
+// allocates. Under it, the actual sample count decides.
 func (a *app) streamM4BTooLong(rec library.BookRecord, book playback.Book) bool {
 	if !rec.SingleFile() || streamNote(book) == "" {
 		return false
+	}
+	if rec.Duration > sync.M4BWarnHours*3600 {
+		log.Printf("playback: %s: single-file M4B %.1f h over %d h — not streaming",
+			rec.ID, rec.Duration/3600, sync.M4BWarnHours)
+		return true
 	}
 	c := a.store.Client()
 	if c == nil || len(rec.Tracks) == 0 || rec.Tracks[0].ContentURL == "" {
@@ -78,8 +88,20 @@ func (a *app) streamM4BTooLong(rec library.BookRecord, book playback.Book) bool 
 	ctx, cancel := context.WithTimeout(context.Background(), streamM4BCheckIn)
 	defer cancel()
 	samples, err := c.MP4Samples(ctx, rec.Tracks[0].ContentURL)
-	if err != nil || samples == 0 {
+	if err != nil {
+		log.Printf("playback: %s: M4B index check: %v", rec.ID, err)
 		return false
 	}
-	return m4bIndexTooLong(samples, memAvailableKB())
+	if samples == 0 {
+		return false
+	}
+	avail := memAvailableKB()
+	needKB := int64(samples)*streamM4BSampleBytes/1024 + streamM4BSpareKB
+	log.Printf("playback: %s: M4B index %d samples, need %d KB, available %d KB",
+		rec.ID, samples, needKB, avail)
+	if m4bIndexTooLong(samples, avail) {
+		log.Printf("playback: %s: too long for the Q2's memory — not streaming", rec.ID)
+		return true
+	}
+	return false
 }
