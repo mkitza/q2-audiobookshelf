@@ -128,7 +128,7 @@ func TestQueueRecordPaths(t *testing.T) {
 	t.Cleanup(func() { fileExists = oldExists })
 	book := RecordFrom(rec, func(itemID string, index int) string {
 		return RelayAddr(46111, itemID, index)
-	})
+	}, nil)
 	for i, want := range []bool{true, true, false} {
 		local := !strings.HasPrefix(book.Tracks[i].Path, "http://")
 		if local != want {
@@ -179,7 +179,7 @@ func TestQueueSingleFilePath(t *testing.T) {
 	t.Cleanup(func() { fileExists = oldExists })
 	book := RecordFrom(rec, func(itemID string, index int) string {
 		return RelayAddr(46111, itemID, index)
-	})
+	}, nil)
 	if book.Tracks[0].Path != sync.BookFilePath(folder, "Project Hail Mary", ".m4b") {
 		t.Errorf("single-file line %q", book.Tracks[0].Path)
 	}
@@ -187,7 +187,7 @@ func TestQueueSingleFilePath(t *testing.T) {
 	fileExists = func(string) bool { return false }
 	book = RecordFrom(rec, func(itemID string, index int) string {
 		return RelayAddr(46111, itemID, index)
-	})
+	}, nil)
 	if book.Tracks[0].Path != RelayAddr(46111, "li_4", 1) {
 		t.Errorf("deleted single-file line %q", book.Tracks[0].Path)
 	}
@@ -226,6 +226,58 @@ func TestBookTimeBoundaries(t *testing.T) {
 		if track != tc.track || at != tc.bookAt {
 			t.Errorf("BookTime(%d, %v) = (%d, %v), want (%d, %v)", tc.n, tc.sec,
 				track, at, tc.track, tc.bookAt)
+		}
+	}
+}
+
+// TestQueueCoverAndTrackAt covers the queue's cover field (the relay cover URL the firmware's
+// cover thread curls) and the book-time split Continue uses for an intra-track seek.
+func TestQueueCoverAndTrackAt(t *testing.T) {
+	rec := library.BookRecord{ID: "li_7", Title: "Small Gods", Author: "Terry Pratchett",
+		Duration: 3000,
+		Tracks: []library.Track{
+			{Index: 0, Duration: 1000, Title: "Prologue", ContentURL: "/s/item/li_7/t0.mp3"},
+			{Index: 1, StartOffset: 1000, Duration: 1000, Title: "Chapter 1",
+				ContentURL: "/s/item/li_7/t1.mp3"},
+			{Index: 2, StartOffset: 2000, Duration: 1000, Title: "Chapter 2",
+				ContentURL: "/s/item/li_7/t2.mp3"},
+		}}
+	oldExists := fileExists
+	fileExists = func(string) bool { return false }
+	t.Cleanup(func() { fileExists = oldExists })
+	book := RecordFrom(rec, func(itemID string, index int) string {
+		return RelayAddr(46111, itemID, index)
+	}, func(itemID string) string { return CoverAddr(46111, itemID) })
+	if len(book.Tracks) != 3 || book.Tracks[0].Cover != CoverAddr(46111, "li_7") ||
+		book.Tracks[2].Cover != CoverAddr(46111, "li_7") {
+		t.Fatalf("covers %+v", book.Tracks)
+	}
+	if strings.Contains(book.Tracks[0].Cover, "token") {
+		t.Fatal("cover URL carries a token")
+	}
+	q := Queue{Seq: "1-0", Book: book, Start: 1}
+	path := filepath.Join(t.TempDir(), "urls")
+	if err := q.writeURLs(path); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := strings.Split(strings.Split(string(b), "\n")[1], "\t")
+	if len(f) < 6 || f[4] != CoverAddr(46111, "li_7") {
+		t.Errorf("line's cover field %q (fields %q)", f[4:min(5, len(f))], f)
+	}
+	for _, tc := range []struct {
+		t     float64
+		track int
+		off   float64
+	}{
+		{0, 0, 0}, {999.5, 0, 999.5}, {1000, 1, 0}, {1800, 1, 800}, {2500, 2, 500}, {-5, 0, 0},
+	} {
+		track, off := book.TrackAt(tc.t)
+		if track != tc.track || off != tc.off {
+			t.Errorf("TrackAt(%v) = (%d, %v), want (%d, %v)", tc.t, track, off, tc.track, tc.off)
 		}
 	}
 }

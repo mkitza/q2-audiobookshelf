@@ -2,7 +2,9 @@
 // that proxies the Audiobookshelf server's static route, attaching the Bearer token
 // server-side so no queue line, player URL or log ever carries it (q2-jellyfin's pattern).
 // Range requests pass through verbatim, so the player's seeks work; a stream kept playing
-// after the app ends is what the firmware's addon_wake restarts the app for.
+// after the app ends is what the firmware's addon_wake restarts the app for. Cover URLs are
+// served here too (/cover/<itemId>), so the firmware's cover thread curls the app and never
+// sees the server's token.
 package relay
 
 import (
@@ -35,6 +37,8 @@ type Relay struct {
 	lookup func(itemID string, index int) (string, bool)
 	// fetch opens the track's bytes with the player's Range header verbatim.
 	fetch func(ctx context.Context, rel, rangeHdr string) (*http.Response, error)
+	// cover fetches a book's cover (always a JPEG, the Q2's decoder takes nothing else).
+	cover func(ctx context.Context, itemID string) ([]byte, error)
 
 	ln     net.Listener
 	srv    *http.Server
@@ -44,8 +48,9 @@ type Relay struct {
 // New builds the relay. The fetch is the abs client's StreamRange; the lookup the app's
 // records. A port of 0 picks a free one, and Port answers the truth after Serve.
 func New(port int, lookup func(itemID string, index int) (string, bool),
-	fetch func(ctx context.Context, rel, rangeHdr string) (*http.Response, error)) *Relay {
-	return &Relay{port: port, lookup: lookup, fetch: fetch}
+	fetch func(ctx context.Context, rel, rangeHdr string) (*http.Response, error),
+	cover func(ctx context.Context, itemID string) ([]byte, error)) *Relay {
+	return &Relay{port: port, lookup: lookup, fetch: fetch, cover: cover}
 }
 
 // Port is the port the relay serves.
@@ -67,6 +72,7 @@ func (r *Relay) Listen() error {
 	r.port = ln.Addr().(*net.TCPAddr).Port
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /s/", r.serve)
+	mux.HandleFunc("GET /cover/", r.serveCover)
 	r.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	return nil
@@ -150,4 +156,36 @@ func (r *Relay) serve(w http.ResponseWriter, req *http.Request) {
 	// mid-stream is the player's business — not a line in the log. The gated body keeps the
 	// stall guard honest: a paused player is no dead server.
 	_, _ = io.Copy(w, abs.Gated(resp.Body))
+}
+
+// serveCover answers one /cover/<itemId> ask with the book's cover. The URL carries no token:
+// the fetch attaches it upstream, as the track relay does.
+func (r *Relay) serveCover(w http.ResponseWriter, req *http.Request) {
+	id := strings.TrimPrefix(req.URL.Path, "/cover/")
+	if id == "" || strings.Contains(id, "/") || strings.Contains(id, "..") {
+		http.Error(w, "bad book", http.StatusBadRequest)
+		return
+	}
+	if r.cover == nil {
+		http.Error(w, "no such cover", http.StatusNotFound)
+		return
+	}
+	ctx, cancel := context.WithTimeout(req.Context(), connectTimeout)
+	defer cancel()
+	b, err := r.cover(ctx, id)
+	if err != nil {
+		switch {
+		case errors.Is(err, abs.ErrNotFound):
+			http.Error(w, "no such cover", http.StatusNotFound)
+		case errors.Is(err, abs.ErrAuth):
+			http.Error(w, "signed out", http.StatusForbidden)
+		default:
+			http.Error(w, "the cover would not come", http.StatusBadGateway)
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(b)
 }

@@ -189,11 +189,11 @@ func start(o options) (*app, error) {
 // valid. Everything here degrades: a relay that would not listen leaves downloaded books
 // playing and streams failing with the player's own error, never the app.
 func (a *app) wirePlayback(o options) {
-	a.relay = relay.New(a.set.RelayPort, a.relayLookup, a.relayFetch)
+	a.relay = relay.New(a.set.RelayPort, a.relayLookup, a.relayFetch, a.relayCover)
 	err := a.relay.Listen()
 	if err != nil && a.set.RelayPort != 0 {
 		// The kept port is taken (another app's, a stale socket): pick a free one.
-		a.relay = relay.New(0, a.relayLookup, a.relayFetch)
+		a.relay = relay.New(0, a.relayLookup, a.relayFetch, a.relayCover)
 		err = a.relay.Listen()
 	}
 	if err != nil {
@@ -224,6 +224,12 @@ func (a *app) wirePlayback(o options) {
 	a.player.SyncOn = a.syncOn
 	a.player.RelayURL = func(itemID string, index int) string {
 		return playback.RelayAddr(a.relayPort(), itemID, index)
+	}
+	a.player.CoverURL = func(itemID string) string {
+		if port := a.relayPort(); port > 0 {
+			return playback.CoverAddr(port, itemID)
+		}
+		return ""
 	}
 }
 
@@ -269,6 +275,16 @@ func (a *app) relayFetch(ctx context.Context, rel, rangeHdr string) (*http.Respo
 		return nil, abs.ErrAuth
 	}
 	return c.StreamRange(ctx, rel, rangeHdr)
+}
+
+// relayCover fetches one book's cover for the player's cover thread: 400 px JPEG (the firmware
+// scales it to 320), the same cover the download engine puts on the card.
+func (a *app) relayCover(ctx context.Context, itemID string) ([]byte, error) {
+	c := a.store.Client()
+	if c == nil {
+		return nil, abs.ErrAuth
+	}
+	return c.CoverSize(ctx, itemID, 400)
 }
 
 // relayLookup names a queue address's track: the record's content URL for that track index.
@@ -381,6 +397,10 @@ func (a *app) working() bool {
 func (a *app) run() {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
+	// The player's report is polled faster than the status file: a resume's seek request must
+	// go out as soon as the queue's own report says it plays, not a second or more later.
+	fast := time.NewTicker(250 * time.Millisecond)
+	defer fast.Stop()
 	for {
 		select {
 		case <-a.quit:
@@ -389,6 +409,8 @@ func (a *app) run() {
 			os.Remove(a.opts.control)
 			log.Printf("stopped")
 			return
+		case <-fast.C:
+			a.player.Poll()
 		case <-t.C:
 			a.writeState()
 			a.player.Poll()

@@ -139,21 +139,26 @@ Card contents (exactly the q2-filebrowser lineage's five files):
 ```
 .audiobookshelf/
   q2app                 name=Audiobookshelf
-                        search=1
-                        qr=1
+                        search=Search Audiobooks
+                        qr=0
                         wifi=1
+                        player=1
                         scrobble=0
+                        more=playing Bookshelf
   run                   launcher (starts ./q2-audiobookshelf in the background, exits at once)
   q2-audiobookshelf     the Go binary (CGO_ENABLED=0, GOARCH=mipsle, linux)
   icon.png / icon-40.png
 ```
 
-- `search=1` and `qr=1` as q2-subsonic has them (Search rows and the QR sign-in page).
+- `search=Search Audiobooks`: the stock search row leads to the app's search; `qr=0` because the
+  app's own phone sign-in page draws its QR on the screen rather than using stock's QR page.
 - `wifi=1` so the app starts with Wi-Fi and is stopped after it drops — downloads checkpoint.
   *Not* `wifi=0`: this app is meaningless without the network.
+- `player=1` so Q2 Pod's player capability accepts `seek <ms>` requests (resume inside a track
+  and the streamed cover). Older firmware ignores the key.
 - `scrobble=0`: streamed books' rows name no folder, but be explicit — nothing here is music.
 - `more=playing Bookshelf`: with one of the app's books playing, Now Playing's **⋯** opens the
-  app's `playing` page (the playing book's actions: Download, Mark Finished, Sleep) instead of
+  app's `playing` page (the playing book's actions: Download, Mark Finished, Chapters) instead of
   stock's menu. Op of ≤ 15 bytes, title ≤ 15 bytes — `playing` qualifies.
 - The runtime socket is `/tmp/q2-audiobookshelf.browse.sock`; covers go to
   `/tmp/q2-audiobookshelf.art/<fnv1a-32>.jpg`; the pid file `/tmp/q2-audiobookshelf` is removed on
@@ -323,8 +328,8 @@ When the user presses Play/Continue/a chapter, the app writes `/tmp/q2-audiobook
 
 ```
 #Q2URLS/1	start=<i>	now=1
-/mnt/mmc/Audiobooks/Terry Goodkind/Wizards First Rule/01 - Prologue.mp3	Terry Goodkind - Wizards First Rule	Prologue	Wizards First Rule		6004
-/mnt/mmc/Audiobooks/Terry Goodkind/Wizards First Rule/02 - Chapter 1.mp3	…	Chapter 1	Wizards First Rule		5996
+/mnt/mmc/Audiobooks/Terry Goodkind/Wizards First Rule/01 - Prologue.mp3	Terry Goodkind - Wizards First Rule	Prologue	Wizards First Rule	http://127.0.0.1:<port>/cover/<itemId>	6004
+/mnt/mmc/Audiobooks/Terry Goodkind/Wizards First Rule/02 - Chapter 1.mp3	…	Chapter 1	Wizards First Rule	http://127.0.0.1:<port>/cover/<itemId>	5996
 …
 ```
 
@@ -333,6 +338,9 @@ When the user presses Play/Continue/a chapter, the app writes `/tmp/q2-audiobook
 - Card paths for downloaded tracks; `http://127.0.0.1:<port>/s/<itemId>/<index>` for not-yet-
   downloaded ones (§8.4) — a book can be played while it downloads, streamed tracks relayed,
   downloaded ones played from the card.
+- The fifth field is the app's loopback cover URL `http://127.0.0.1:<port>/cover/<itemId>`,
+  which the relay answers with the 400 px JPEG fetched from the server with the Bearer header
+  attached server-side; the token never appears in the queue or the URL.
 - `now=1` so the firmware reports what plays to `/tmp/q2-audiobookshelf.now`:
   `<seq>\t<n>\t<playing|paused|stopped>\t<sec>\t<length>`, written only on change (5 s position
   granularity while playing).
@@ -361,19 +369,24 @@ file's own art, and the **resume ring, speed memory and Audiobooks behaviour app
 `lastUpdate`/`updatedAt` wins → find `i` = the track containing that book time
 (`startOffset ≤ t < startOffset + duration`) → write the `.urls` queue with `start=<i>`.
 
-The firmware's own resume then does the rest: the first file started is under `Audiobooks/`, so
-it resumes at its saved second rather than 0 (a file within 30 s of its end lost its place —
-but that only happens when the track had finished playing through, in which case the queue is
-already on the next track). A queued-but-not-downloaded first track is a relay URL instead
-(§8.4), or the row says `n tracks not downloaded` and offers "Download first".
+The firmware's own resume handles a downloaded first file under `Audiobooks/`; for the exact
+book time inside the starting track — and wherever the first track is a relay URL, including a
+single-file M4B — the app writes the queue with that track's `start=<i>` and, once `.now`
+reports the queue playing, sends `seek <ms>` for the within-track offset through Q2 Pod's player
+capability (`/tmp/q2-audiobookshelf.player`, `player=1` in q2app). The pre-seek 0:00 report is
+not recorded over the resume position; a seek that has not landed is retried with a fresh
+request sequence and the block on position writes ends after the seek window. A queued-but-not-
+downloaded first track is a relay URL instead (§8.4), or the row says `n tracks not downloaded`
+and offers "Download first".
 
 ### 8.4 Streaming (not-yet-downloaded tracks)
 
 The relay listens on `127.0.0.1:<port>` while the app runs (port in `config.json`, picked free
 at first run). `GET /s/<itemId>/<index>` proxies the book's track from the server with the
 Bearer header (token never in the queue, never in a URL the player logs), passing Range
-requests through. This is q2-jellyfin's pattern; Q2 Pod starts the app for such songs by
-itself (`addon_wake`), so a stream kept playing from a stopped app wakes it.
+requests through; `GET /cover/<itemId>` answers the book's 400 px JPEG cover the same way, for
+the firmware's cover thread. This is q2-jellyfin's pattern; Q2 Pod starts the app for such songs
+by itself (`addon_wake`), so a stream kept playing from a stopped app wakes it.
 
 A streamed track is played via the same `.urls` queue as a downloaded one — the user does not
 choose a mode. **Stream Cache** (keeping streamed tracks like q2-subsonic's) is *not* in v1:

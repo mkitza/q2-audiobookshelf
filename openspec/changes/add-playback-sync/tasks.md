@@ -28,9 +28,15 @@
 
 - [x] 5.1 Implement the `playing` page (Download/Remove by state, Mark as Finished, Chapters, `Bookshelf · 43%` place row) and verify the reply from a scripted playing state
 
-## 6. On-device check
+## 6. Streaming fixes found on the Q2
 
-- [ ] 6.1 On a Q2: play a downloaded book, reboot mid-book and verify resume; play a partly-downloaded book and verify streamed + downloaded tracks mix in one queue; stop the app mid-stream and verify `addon_wake` keeps it playing; verify the server's web app shows the same position after a listen
+- [x] 6.1 Add `player=1` to q2app and, when a play intent starts inside a track, write a `seek <ms>` request to the player capability once `.now` confirms the queue plays, with a fresh request seq per attempt, no pre-seek progress writes and a give-up window; verify with player tests
+- [x] 6.2 Add the loopback `/cover/<itemId>` relay route (400 px JPEG, Bearer token server-side, bad ids refused) and put its tokenless URL in each queue line's cover field; verify with relay and play-intent tests including the no-token scan
+- [x] 6.3 Fix the stall guard boundary race and make the paused-player relay test hold the relay in backpressure reliably
+
+## 7. On-device check
+
+- [ ] 7.1 On a Q2: play a downloaded book, reboot mid-book and verify resume; play a partly-downloaded book and verify streamed + downloaded tracks mix in one queue; stop the app mid-stream and verify `addon_wake` keeps it playing; verify the server's web app shows the same position after a listen
 
 ## Workflow follow-up
 

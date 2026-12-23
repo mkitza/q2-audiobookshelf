@@ -179,7 +179,7 @@ func (a *app) dbookPage(id string) q2spot.Reply {
 	if b, ok := a.player.Position(id); ok {
 		contSub = "At " + clock(b.BookTime)
 	}
-	if note := streamNote(playback.RecordFrom(rec, a.player.RelayURL)); note != "" {
+	if note := streamNote(playback.RecordFrom(rec, a.player.RelayURL, a.player.CoverURL)); note != "" {
 		contSub += " · " + note
 	}
 	rows = append(rows,

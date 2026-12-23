@@ -44,6 +44,16 @@ Versions correspond to the milestones in [PLAN.md](PLAN.md) §16.
   so the app now refuses a streamed single-file M4B over 15 hours outright and checks shorter
   ones' MP4 sample count over HTTP Range against `MemAvailable` before queuing, with “Too long
   to play on the Q2 — split it into parts” and a log line of the sample count and memory.
+- Continue and chapter presses now resume inside the starting track: after the firmware's own
+  `.now` report confirms the queue plays, the app sends a `seek <ms>` through Q2 Pod's player
+  capability (`player=1` in `q2app`), with a fresh request sequence per retry and never letting
+  the pre-seek 0:00 report overwrite the saved position. Single-file M4Bs and mid-track
+  continues no longer start again from the beginning of the track.
+- Streamed books now show their cover in Now Playing: each queue line's cover field names the
+  app's loopback `/cover/<itemId>` route, which fetches the 400 px JPEG from the server with the
+  Bearer header attached server-side; the cover URL carries no token.
+- The media-stream stall guard no longer cancels a stream that resumes exactly as its idle
+  timer fires.
 
 ## 0.4.0 — playback and position sync
 

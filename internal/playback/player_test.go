@@ -548,3 +548,129 @@ func TestScriptedListenPlainOK(t *testing.T) {
 		t.Fatalf("delivered record %+v ok=%v", b, ok)
 	}
 }
+
+// TestPlayAtSeeksInsideTrack is the resume fix: the queue starts at the resume track, but the
+// firmware would start it at 0; the app sends the player capability a seek to the seconds within
+// the track as soon as the queue's own report says it plays, and does not record the pre-seek 0.
+func TestPlayAtSeeksInsideTrack(t *testing.T) {
+	f := newFake(t)
+	p, now := newPlayer(t, t.TempDir(), f)
+	book := threeTrackBook()
+	// Book time 1250 is track 1 (offset 1000), 250 s in.
+	if err := p.PlayAt(book, 1250, p.clock()); err != nil {
+		t.Fatal(err)
+	}
+	seq := playSeq(t, p)
+	urls, err := os.ReadFile(p.Side.URLsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(urls), "#Q2URLS/1\tstart=1\tnow=1\n") {
+		t.Fatalf("header %q", strings.SplitN(string(urls), "\n", 2)[0])
+	}
+	// The firmware's first report is track 1 at 0: before the seek lands, nothing may overwrite
+	// the resume position with it.
+	step(t, p, seq, 1, "playing", 0, 1000)
+	if got := f.patchTimes(); len(got) != 0 {
+		t.Fatalf("pre-seek report wrote %v", got)
+	}
+	req, err := os.ReadFile(p.Side.PlayerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimRight(string(req), "\n"), "\n")
+	if len(lines) != 2 || lines[1] != "seek 250000" {
+		t.Fatalf("player request %q", req)
+	}
+	if n := len(lines[0]); n < 1 || n > 23 || strings.IndexFunc(lines[0], func(r rune) bool {
+		return !(r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z')
+	}) >= 0 {
+		t.Fatalf("player request seq %q", lines[0])
+	}
+	// The seek landed: the next report is the target, and the write carries the book time.
+	*now = now.Add(time.Second)
+	step(t, p, seq, 1, "playing", 250, 1000)
+	if got := f.patchTimes(); len(got) != 1 || got[0] != 1250 {
+		t.Fatalf("patch after seek %v, want [1250]", got)
+	}
+	if b, _ := p.Position("li_book"); b.BookTime != 1250 || b.Pending {
+		t.Errorf("record %+v", b)
+	}
+}
+
+// TestPlayAtSingleFileM4B is the long single-file case: the queue has one line (start=0), and
+// the resume hour is the seek target inside that file.
+func TestPlayAtSingleFileM4B(t *testing.T) {
+	f := newFake(t)
+	p, _ := newPlayer(t, t.TempDir(), f)
+	book := Book{ID: "li_m4b", Title: "A Little Hatred", Author: "Joe Abercrombie",
+		Duration: 72000, Offsets: []float64{0},
+		Tracks: []Line{{Path: RelayAddr(46111, "li_m4b", 0), Title: "A Little Hatred",
+			Album: "A Little Hatred", Seconds: 72000}}}
+	if err := p.PlayAt(book, 3600.5, p.clock()); err != nil {
+		t.Fatal(err)
+	}
+	seq := playSeq(t, p)
+	urls, _ := os.ReadFile(p.Side.URLsPath)
+	if !strings.HasPrefix(string(urls), "#Q2URLS/1\tstart=0\tnow=1\n") {
+		t.Fatalf("header %q", strings.SplitN(string(urls), "\n", 2)[0])
+	}
+	step(t, p, seq, 0, "playing", 0, 72000)
+	req, err := os.ReadFile(p.Side.PlayerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(req), "\nseek 3600500\n") {
+		t.Fatalf("player request %q", req)
+	}
+}
+
+// TestPlayAtSeekRetriesNewSeqAndGivesUp: a seek the player does not honour is retried with a
+// fresh request seq (the firmware ignores a seq .player.done already answers), and after the
+// give-up window the pre-seek report is recorded as the session's truth.
+func TestPlayAtSeekRetriesNewSeqAndGivesUp(t *testing.T) {
+	f := newFake(t)
+	p, now := newPlayer(t, t.TempDir(), f)
+	if err := p.PlayAt(threeTrackBook(), 1250, p.clock()); err != nil {
+		t.Fatal(err)
+	}
+	seq := playSeq(t, p)
+	firstSeq := func() string {
+		b, err := os.ReadFile(p.Side.PlayerPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.SplitN(string(b), "\n", 2)[0]
+	}
+	step(t, p, seq, 1, "playing", 0, 1000)
+	s1 := firstSeq()
+	*now = now.Add(5 * time.Second)
+	step(t, p, seq, 1, "playing", 5, 1000)
+	s2 := firstSeq()
+	if s1 == s2 {
+		t.Fatalf("retry reused request seq %q", s1)
+	}
+	// Ten seconds after the first try (past the give-up): the next report is not blocked and
+	// carries the real pre-seek position, track 1 at 10 s = book time 1010.
+	*now = now.Add(5 * time.Second)
+	step(t, p, seq, 1, "playing", 10, 1000)
+	if got := f.patchTimes(); len(got) != 1 || got[0] != 1010 {
+		t.Fatalf("patch after give-up %v, want [1010]", got)
+	}
+	if p.sess.seek != nil {
+		t.Fatal("the seek is still pending after the give-up")
+	}
+}
+
+// TestPlayFromStartDoesNotSeek: a plain play writes no player request.
+func TestPlayFromStartDoesNotSeek(t *testing.T) {
+	f := newFake(t)
+	p, _ := newPlayer(t, t.TempDir(), f)
+	if err := p.Play(threeTrackBook(), 0, p.clock()); err != nil {
+		t.Fatal(err)
+	}
+	step(t, p, playSeq(t, p), 0, "playing", 0, 1000)
+	if _, err := os.Stat(p.Side.PlayerPath); !os.IsNotExist(err) {
+		t.Fatalf("a play from the start wrote a player request: %v", err)
+	}
+}

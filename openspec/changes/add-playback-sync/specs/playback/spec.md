@@ -12,7 +12,8 @@ ever exposing the auth token to the player.
 When the user presses Play, Continue, or a chapter row, the app SHALL write
 `/tmp/q2-audiobookshelf.urls` whole (temp + rename): a `#Q2URLS/1` header carrying `start=<i>`
 and `now=1`, then one line per track in book order — card paths for downloaded tracks, relay URLs
-for not-downloaded ones. The queue's sequence SHALL be `<unix-ms>-<n>`.
+for not-downloaded ones, and the loopback cover relay URL in the cover field. The queue's sequence
+SHALL be `<unix-ms>-<n>`.
 
 #### Scenario: Play from the start
 - **WHEN** the user presses Play on a new downloaded book
@@ -30,6 +31,10 @@ for not-downloaded ones. The queue's sequence SHALL be `<unix-ms>-<n>`.
 - **WHEN** any queue is written
 - **THEN** every line stays well under the 1024-byte card path limit and the header names the queue's own sequence
 
+#### Scenario: Queue lines carry the loopback cover
+- **WHEN** any queue is written
+- **THEN** each line's cover field is `http://127.0.0.1:<port>/cover/<itemId>` and carries no auth token
+
 ### Requirement: Local files play with full firmware behavior
 A queue of card paths SHALL play as local files through the stock player type: the firmware's
 resume ring, per-folder speed memory, chapter handling for M4B and Audiobooks-folder treatment
@@ -41,11 +46,10 @@ needs to be running for a downloaded book to keep playing.
 - **THEN** playback continues and the firmware's own resume brings the position back
 
 ### Requirement: Streaming relay
-While the app runs it SHALL listen on `127.0.0.1:<port>` (port chosen free at first run and kept
-in `config.json`). `GET /s/<itemId>/<index>` SHALL proxy that track from the server's static
-route, attaching the Bearer token server-side and passing Range requests through. The token
-SHALL appear in no queue line, no player-visible URL, and no log. A stream kept playing after the
-app is stopped SHALL wake the app (`addon_wake`) so the relay keeps serving.
+While the app runs it SHALL listen on `127.0.0.1:<port>` (chosen free at first run, kept in
+`config.json`). `GET /s/<itemId>/<index>` SHALL proxy that track from the server's static route
+with the Bearer token attached server-side and Range passed through. The token SHALL appear in
+no queue line, no player-visible URL, and no log.
 
 #### Scenario: Streamed track plays
 - **WHEN** the player requests a relay URL for a not-downloaded track
@@ -54,6 +58,23 @@ app is stopped SHALL wake the app (`addon_wake`) so the relay keeps serving.
 #### Scenario: Token never leaks
 - **WHEN** a queue file or a relay URL is inspected while streaming
 - **THEN** no token appears in the queue, the URL, or the app's log
+
+#### Scenario: Stream kept playing after a stop
+- **WHEN** a streamed queue keeps playing after the app stops
+- **THEN** Q2 Pod's `addon_wake` restarts the app so the relay keeps serving
+
+### Requirement: Streamed cover relay
+`GET /cover/<itemId>` SHALL answer the book's 400 px JPEG cover fetched from the server with the
+Bearer token, as `image/jpeg`, and SHALL refuse an empty, slash-bearing, `..`-bearing or missing
+id without reaching the server.
+
+#### Scenario: Streamed cover shows while playing
+- **WHEN** the firmware's cover thread requests the queue line's cover relay URL
+- **THEN** the relay answers the book's JPEG cover fetched with the Bearer header and the response carries no token
+
+#### Scenario: Bad cover id refused
+- **WHEN** a cover request names an empty, slash-bearing or `..`-bearing id
+- **THEN** the relay answers 400 and never asks the server
 
 ### Requirement: Queue ownership
 The queue belongs to the latest `seq`; a queue started by another app or a stock reload SHALL end
@@ -73,3 +94,33 @@ qualifies).
 #### Scenario: Open the playing book's actions
 - **WHEN** a book from this app is playing and the user opens Now Playing's ⋯
 - **THEN** the app's playing page appears with the rows above instead of the stock menu
+
+
+### Requirement: Resume inside the starting track
+`q2app` SHALL carry `player=1`. A play intent that starts inside a track SHALL write the queue
+with that track's `start=<track>` and, after `.now` reports that seq playing or paused, write
+`/tmp/q2-audiobookshelf.player` with a fresh `seek <ms>` for the offset inside the track.
+
+#### Scenario: Continue mid-track seeks after start
+- **WHEN** Continue resumes 100 s into the second track
+- **THEN** the queue starts at `start=1`, no player request is written until `.now` names that queue playing, and the player request is `<seq>` (1–23 `[0-9A-Za-z]` bytes) then `seek 100000`
+
+#### Scenario: Single-file M4B resumes at the hour
+- **WHEN** Continue resumes a single-file M4B at book time 3600.5 s
+- **THEN** the queue has one line with `start=0` and the player request seeks 3600500 ms
+
+#### Scenario: Pre-seek report does not overwrite resume
+- **WHEN** the firmware's first `.now` report says the starting track at second 0 while a resume seek is pending
+- **THEN** the app keeps the resume position and writes no progress until the seek lands or the window expires
+
+#### Scenario: Seek retries with a new sequence
+- **WHEN** the seek does not land and another `.now` report arrives inside the seek window
+- **THEN** the app writes the request again with a different request seq, and after the window it stops blocking position writes
+
+#### Scenario: Play from start does not seek
+- **WHEN** the user presses Play from start or a track row
+- **THEN** the queue starts at that track and no player request is written
+
+#### Scenario: Firmware without the player capability
+- **WHEN** the firmware ignores `player=1`
+- **THEN** the queue plays from the track's start and the app stops blocking progress writes after the seek window

@@ -14,25 +14,28 @@ import (
 	"q2-audiobookshelf/internal/sync"
 )
 
-// URLsName, PlayName and NowName are the firmware-side files, named for the app's id the way
-// the browse socket and the status file are (defaults the app's flags may override).
+// URLsName, PlayName, NowName and PlayerName are the firmware-side files, named for the app's
+// id the way the browse socket and the status file are (defaults the app's flags may override).
 const (
-	URLsName = "urls"
-	PlayName = "play"
-	NowName  = "now"
+	URLsName   = "urls"
+	PlayName   = "play"
+	NowName    = "now"
+	PlayerName = "player"
 )
 
 // Side is the app's own view of the paths: the .urls queue it writes, the .play file that
 // names it, and the .now reports it reads.
 type Side struct {
-	URLsPath string
-	PlayPath string
-	NowPath  string
+	URLsPath   string
+	PlayPath   string
+	NowPath    string
+	PlayerPath string // the player capability's request file; firmware answers .player.done
 }
 
-// SideFromBase names the three files from a /tmp base such as /tmp/q2-audiobookshelf.
+// SideFromBase names the files from a /tmp base such as /tmp/q2-audiobookshelf.
 func SideFromBase(base string) Side {
-	return Side{base + "." + URLsName, base + "." + PlayName, base + "." + NowName}
+	return Side{base + "." + URLsName, base + "." + PlayName, base + "." + NowName,
+		base + "." + PlayerName}
 }
 
 // NewSeq is a queue's sequence: <unix-ms>-<n>, at most 23 bytes for the firmware's buffer, the
@@ -49,6 +52,7 @@ type Line struct {
 	Title   string
 	Artist  string
 	Album   string
+	Cover   string // cover URL for the firmware's cover thread (a loopback relay, no token)
 	Seconds int
 }
 
@@ -77,8 +81,9 @@ type Queue struct {
 //	#Q2URLS/1<TAB>start=<i><TAB>now=1
 //	<path><TAB><title><TAB><artist><TAB><album><TAB><cover><TAB><seconds>
 //
-// The cover field stays empty: stock fetches covers with curl, and a relay cover would die
-// with the app — the file's own art covers downloaded tracks already.
+// The cover field names the app's loopback cover relay when there is one, so a streamed book's
+// Now Playing shows its art (stock's cover thread curls a web URL); downloaded lines also play
+// with the file's own art.
 func (q Queue) writeURLs(path string) error {
 	if q.Start < 0 || q.Start >= len(q.Book.Tracks) {
 		return fmt.Errorf("start %d outside the queue's %d lines", q.Start, len(q.Book.Tracks))
@@ -86,8 +91,8 @@ func (q Queue) writeURLs(path string) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "#Q2URLS/1\tstart=%d\tnow=1\n", q.Start)
 	for _, t := range q.Book.Tracks {
-		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t\t%d\n", t.Path, cleanField(t.Title),
-			cleanField(t.Artist), cleanField(t.Album), t.Seconds)
+		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%s\t%d\n", t.Path, cleanField(t.Title),
+			cleanField(t.Artist), cleanField(t.Album), cleanField(t.Cover), t.Seconds)
 	}
 	return writeFile(path, []byte(b.String()))
 }
@@ -138,6 +143,20 @@ func (b Book) StartAt(t float64) int {
 	return i
 }
 
+// TrackAt splits book time t into the 0-based track that holds it and the seconds within that
+// track (0 at its start). t before the book's start lands at its first track's start.
+func (b Book) TrackAt(t float64) (int, float64) {
+	i := b.StartAt(t)
+	if i >= len(b.Offsets) {
+		return i, 0
+	}
+	off := t - b.Offsets[i]
+	if off < 0 {
+		off = 0
+	}
+	return i, off
+}
+
 // BookTime maps a queue line n and the seconds within it to book time: the track's offset plus
 // the seconds. n outside the book clamps to its ends — the firmware's n counts kept lines, and
 // the app's queues skip nothing.
@@ -165,12 +184,17 @@ var fileExists = func(path string) bool {
 // RecordFrom converts a downloaded book's record into a Book: the tracks' card paths when the
 // file is on the card (matched by the engine's own naming, not by list order — Files records
 // completions, which a resume can reorder), the relay URL for the rest.
-func RecordFrom(rec library.BookRecord, relayURL func(itemID string, index int) string) Book {
+func RecordFrom(rec library.BookRecord, relayURL func(itemID string, index int) string,
+	coverURL func(itemID string) string) Book {
 	b := Book{ID: rec.ID, Title: rec.Title, Author: rec.Author, Duration: rec.Duration,
 		Offsets: make([]float64, len(rec.Tracks))}
+	cover := ""
+	if coverURL != nil {
+		cover = coverURL(rec.ID)
+	}
 	for i, t := range rec.Tracks {
 		b.Offsets[i] = t.StartOffset
-		line := Line{Title: t.Title, Artist: rec.Author, Album: rec.Title,
+		line := Line{Title: t.Title, Artist: rec.Author, Album: rec.Title, Cover: cover,
 			Seconds: int(t.Duration + 0.5)}
 		// The engine's own name for the file: tracks are numbered (01 - …), a single-file
 		// M4B sits under the book title alone.

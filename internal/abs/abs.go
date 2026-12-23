@@ -121,6 +121,14 @@ func (b *stallBody) watch(idle time.Duration) {
 				t.Reset(idle)
 				continue
 			}
+			// A Resume pokes right before it unpauses: a timer that fired on that boundary
+			// must see the poke instead of cutting a stream that just resumed.
+			select {
+			case <-b.poke:
+				t.Reset(idle)
+				continue
+			default:
+			}
 			b.cancel()
 			return
 		case <-b.poke:
@@ -152,11 +160,11 @@ func (b *stallBody) Read(p []byte) (int, error) {
 // through a Gated body.
 func (b *stallBody) Pause() { b.paused.Store(true) }
 func (b *stallBody) Resume() {
-	b.paused.Store(false)
 	select {
 	case b.poke <- struct{}{}:
 	default:
 	}
+	b.paused.Store(false)
 }
 
 func (b *stallBody) Close() error {

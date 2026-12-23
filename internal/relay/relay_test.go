@@ -6,8 +6,10 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,10 +40,13 @@ func trackData() []byte {
 // demands the Bearer header — without it, 401, as the real server behaves.
 type upstream struct {
 	*httptest.Server
-	mu       sync.Mutex
-	quires   []http.Header // the headers each ask carried
-	failWith int           // when nonzero, the status every ask answers
-	wantAuth string        // the Bearer the asks must carry
+	mu          sync.Mutex
+	quires      []http.Header // the headers each track ask carried
+	coverQuires []http.Header // the headers each cover ask carried
+	coverPath   []string      // the path+query each cover ask carried
+	failWith    int           // when nonzero, the status every track ask answers
+	coverFail   int           // when nonzero, the status every cover ask answers
+	wantAuth    string        // the Bearer the asks must carry
 }
 
 func newUpstream(t *testing.T) *upstream {
@@ -81,9 +87,41 @@ func newUpstream(t *testing.T) *upstream {
 		w.Header().Set("Accept-Ranges", "bytes")
 		_, _ = w.Write(data)
 	})
+	mux.HandleFunc("GET /api/items/li_1/cover", func(w http.ResponseWriter, r *http.Request) {
+		u.mu.Lock()
+		u.coverQuires = append(u.coverQuires, r.Header.Clone())
+		u.coverPath = append(u.coverPath, r.URL.RequestURI())
+		fail, want := u.coverFail, u.wantAuth
+		u.mu.Unlock()
+		if fail != 0 {
+			w.WriteHeader(fail)
+			return
+		}
+		if r.Header.Get("Authorization") != want {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(coverData())
+	})
+	mux.HandleFunc("GET /api/items/", func(w http.ResponseWriter, r *http.Request) {
+		u.mu.Lock()
+		u.coverQuires = append(u.coverQuires, r.Header.Clone())
+		u.mu.Unlock()
+		http.NotFound(w, r)
+	})
 	u.Server = httptest.NewServer(mux)
 	t.Cleanup(u.Server.Close)
 	return u
+}
+
+// coverData is the fake server's cover: a tiny JPEG-so-marked blob the relay passes on whole.
+func coverData() []byte { return []byte("\xff\xd8\xff\xe0fake-jpeg-cover\xff\xd9") }
+
+func (u *upstream) covers() (headers []http.Header, paths []string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]http.Header{}, u.coverQuires...), append([]string{}, u.coverPath...)
 }
 
 func (u *upstream) asks() []http.Header {
@@ -93,13 +131,18 @@ func (u *upstream) asks() []http.Header {
 }
 
 // relayOf builds the relay over the abs client, listening on a free port.
+// coverOf is the abs client's cover at the player's size.
+func coverOf(c *abs.Client) func(context.Context, string) ([]byte, error) {
+	return func(ctx context.Context, id string) ([]byte, error) { return c.CoverSize(ctx, id, 400) }
+}
+
 func relayOf(t *testing.T, u *upstream, lookup func(string, int) (string, bool)) *Relay {
 	t.Helper()
 	c, err := abs.New(u.Server.URL, "secret-token", "q2-test", 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := New(0, lookup, c.StreamRange)
+	r := New(0, lookup, c.StreamRange, coverOf(c))
 	if err := r.Listen(); err != nil {
 		t.Fatal(err)
 	}
@@ -240,14 +283,35 @@ func TestRelaySurvivesPausedPlayer(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.SetStreamIdle(300 * time.Millisecond)
-	r := New(0, knownLookup, c.StreamRange)
+	r := New(0, knownLookup, c.StreamRange, coverOf(c))
 	if err := r.Listen(); err != nil {
 		t.Fatal(err)
 	}
 	go func() { _ = r.Serve() }()
 	t.Cleanup(func() { _ = r.Close() })
 
-	resp := relayGet(t, r.Port(), "/s/li_1/0", "")
+	// A thin receive buffer: on loopback the kernel would otherwise buffer the whole
+	// chunk and the relay would not actually block writing to the paused player.
+	dialer := &net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		if err := c.Control(func(fd uintptr) {
+			serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 16<<10)
+		}); err != nil {
+			return err
+		}
+		return serr
+	}}
+	tr := &http.Transport{DialContext: dialer.DialContext}
+	t.Cleanup(tr.CloseIdleConnections)
+	req, err := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/s/li_1/0", r.Port()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Transport: tr}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
 	// Read part of the chunk, then stop reading well past the stall window.
 	head := make([]byte, 100<<10)
 	if _, err := io.ReadFull(resp.Body, head); err != nil {
@@ -270,6 +334,70 @@ func TestRelaySurvivesPausedPlayer(t *testing.T) {
 	}
 }
 
+// TestRelayCover is the cover route: the firmware's cover thread asks the loopback URL, the
+// relay fetches the 400 px JPEG from the server with the Bearer header, and the response has
+// no token.
+func TestRelayCover(t *testing.T) {
+	u := newUpstream(t)
+	r := relayOf(t, u, knownLookup)
+	resp := relayGet(t, r.Port(), "/cover/li_1", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Content-Type"); got != "image/jpeg" {
+		t.Errorf("Content-Type %q", got)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if !bytes.Equal(body, coverData()) {
+		t.Fatalf("cover body %q", body)
+	}
+	if bytes.Contains(body, []byte("secret-token")) || bytes.Contains([]byte(fmt.Sprint(resp.Header)), []byte("secret-token")) {
+		t.Error("the cover response carries the token")
+	}
+	headers, paths := u.covers()
+	if len(headers) != 1 || len(paths) != 1 {
+		t.Fatalf("%d cover asks, paths %v", len(headers), paths)
+	}
+	if headers[0].Get("Authorization") != "Bearer secret-token" {
+		t.Error("the server did not see the Bearer header")
+	}
+	if !strings.Contains(paths[0], "width=400") || !strings.Contains(paths[0], "height=400") ||
+		!strings.Contains(paths[0], "format=jpeg") {
+		t.Errorf("cover ask %q", paths[0])
+	}
+}
+
+// TestRelayCoverErrors is the cover route's guards and error mapping: bad ids never reach the
+// server, a missing cover is 404, a refused login 403 and a server failure 502.
+func TestRelayCoverErrors(t *testing.T) {
+	u := newUpstream(t)
+	r := relayOf(t, u, knownLookup)
+	for _, path := range []string{"/cover/", "/cover/a/b", "/cover/x..y", "/cover/li_1/"} {
+		resp := relayGet(t, r.Port(), path, "")
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", path, resp.StatusCode)
+		}
+	}
+	if h, _ := u.covers(); len(h) != 0 {
+		t.Error("a bad cover id reached the server")
+	}
+	if resp := relayGet(t, r.Port(), "/cover/li_2", ""); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("unknown book: status %d, want 404", resp.StatusCode)
+	}
+	u.mu.Lock()
+	u.coverFail = http.StatusUnauthorized
+	u.mu.Unlock()
+	if resp := relayGet(t, r.Port(), "/cover/li_1", ""); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("signed out: status %d, want 403", resp.StatusCode)
+	}
+	u.mu.Lock()
+	u.coverFail = http.StatusInternalServerError
+	u.mu.Unlock()
+	if resp := relayGet(t, r.Port(), "/cover/li_1", ""); resp.StatusCode != http.StatusBadGateway {
+		t.Errorf("server failure: status %d, want 502", resp.StatusCode)
+	}
+}
+
 // TestNoTokenAnywhere is the scan (task 2.2): while a stream is active — a relay response in
 // hand and the queue file written — no token appears in the response, the queue file, the
 // relay URLs, or the app's log lines.
@@ -282,7 +410,7 @@ func TestNoTokenAnywhere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := New(0, knownLookup, c.StreamRange)
+	r := New(0, knownLookup, c.StreamRange, coverOf(c))
 	if err := r.Listen(); err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +424,8 @@ func TestNoTokenAnywhere(t *testing.T) {
 		Duration: 1000, Offsets: []float64{0}}
 	book.Tracks = append(book.Tracks, playback.Line{
 		Path: playback.RelayAddr(r.Port(), "li_1", 0), Title: "Chapter 1",
-		Artist: "Terry Pratchett", Album: "Small Gods", Seconds: trackDataSize})
+		Artist: "Terry Pratchett", Album: "Small Gods",
+		Cover: playback.CoverAddr(r.Port(), "li_1"), Seconds: trackDataSize})
 	q := playback.Queue{Seq: playback.NewSeq(time.UnixMilli(1700000000000), 1), Book: book}
 	if err := q.Write(side); err != nil {
 		t.Fatal(err)
@@ -306,9 +435,11 @@ func TestNoTokenAnywhere(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The stream, active while the scan runs.
+	// The stream and the cover, active while the scan runs.
 	resp := relayGet(t, r.Port(), "/s/li_1/0", "")
 	body, _ := io.ReadAll(resp.Body)
+	cresp := relayGet(t, r.Port(), "/cover/li_1", "")
+	cbody, _ := io.ReadAll(cresp.Body)
 
 	// The log lines the app wrote along the way.
 	var logs bytes.Buffer
@@ -319,6 +450,7 @@ func TestNoTokenAnywhere(t *testing.T) {
 	p.RelayURL = func(itemID string, index int) string {
 		return playback.RelayAddr(r.Port(), itemID, index)
 	}
+	p.CoverURL = func(itemID string) string { return playback.CoverAddr(r.Port(), itemID) }
 	if err := p.Play(book, 0, time.UnixMilli(1700000000001)); err != nil {
 		t.Fatal(err)
 	}
@@ -326,8 +458,11 @@ func TestNoTokenAnywhere(t *testing.T) {
 	for name, blob := range map[string][][]byte{
 		"queue file":   {queueBytes},
 		"relay URL":    {[]byte(playback.RelayAddr(r.Port(), "li_1", 0))},
+		"cover URL":    {[]byte(playback.CoverAddr(r.Port(), "li_1"))},
 		"response":     {body},
 		"resp headers": {[]byte(fmt.Sprint(resp.Header))},
+		"cover":        {cbody},
+		"cover hdrs":   {[]byte(fmt.Sprint(cresp.Header))},
 		"log lines":    {logs.Bytes()},
 	} {
 		for _, b := range blob {
@@ -339,5 +474,8 @@ func TestNoTokenAnywhere(t *testing.T) {
 	// And the response streamed whole despite the scan.
 	if !bytes.Equal(body, trackData()) {
 		t.Errorf("the scanned stream was not the track: %d bytes", len(body))
+	}
+	if !bytes.Equal(cbody, coverData()) {
+		t.Errorf("the scanned cover was not the cover: %d bytes", len(cbody))
 	}
 }

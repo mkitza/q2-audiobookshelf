@@ -63,12 +63,13 @@ entry per book, latest wins, capped at 64 pending books — and SHALL be retried
 ### Requirement: Continue picks the newest record
 Pressing Continue SHALL compare the server's progress (`GET /api/me/progress/:itemId`) with the
 local record and follow the newest `lastUpdate`/`updatedAt`; the queue SHALL start at the track
-containing that book time, and the firmware's own resume handles the file-level position.
-Reading wins on open; writing wins while listening here.
+containing that book time, and the app SHALL seek to the seconds within that track through Q2
+Pod's player capability once the queue plays (a downloaded file also keeps the firmware's own
+resume). Reading wins on open; writing wins while listening here.
 
 #### Scenario: Server has the newer position
 - **WHEN** the user listened further on another device and opens Continue here
-- **THEN** the queue starts at the server's position
+- **THEN** the queue starts at the track containing the server's position and seeks to its offset inside that track
 
 #### Scenario: Local has the newer position
 - **WHEN** the last sync failed but the local record is newer

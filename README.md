@@ -10,7 +10,9 @@ The design and roadmap are in [PLAN.md](PLAN.md); release notes in [CHANGELOG.md
 
 ## Requirements
 
-- A Shanling Q2 running Q2 Pod with card apps (the `q2app`/`.audiobookshelf/` layout).
+- A Shanling Q2 running Q2 Pod with card apps (the `q2app`/`.audiobookshelf/` layout). Q2 Pod
+  1.9.6 or newer lets the app resume inside a track via its `player=1` capability; older firmware
+  ignores that key and starts a resumed track at its beginning.
 - An Audiobookshelf server (2.x tested); `http://` on a LAN works, `https://` is verified against
   the bundled Mozilla CA roots.
 - For development: Go 1.22 or newer and Python 3 (packaging only). The app uses only Go's standard
@@ -99,7 +101,15 @@ the server's search endpoint; under Classic it stays a row. Covers are fetched a
   queue (`/tmp/q2-audiobookshelf.urls` + `.play`, with `now=1`). Downloaded tracks are card paths;
   not-yet-downloaded tracks are `http://127.0.0.1:<port>/s/<itemId>/<index>` relay URLs. A mixed
   book plays downloaded and streamed tracks in one queue. The relay proxies the server's static
-  route with the Bearer token attached server-side and forwards `Range` unchanged.
+  route with the Bearer token attached server-side and forwards `Range` unchanged. Each line's
+  cover field names `http://127.0.0.1:<port>/cover/<itemId>`, which the relay answers with the
+  book's 400 px JPEG (token attached server-side) so streamed books show their cover in Now
+  Playing; the cover URL carries no token either.
+- Continue and chapter presses resume **inside** the starting track: the queue picks the track,
+  and once Q2 Pod's `.now` report confirms that queue plays, the app sends a `seek <ms>` through
+  the firmware's player capability (`player=1` in `q2app`). A single-file M4B therefore resumes
+  at the exact book time, and the pre-seek 0:00 report never overwrites the saved position. Play
+  from start and track rows start at the track's beginning.
 - Streamed playback keeps the app alive: the status file holds standby off while a stream is read,
   and Q2 Pod's `addon_wake` restarts the app for a relay URL after it was stopped.
 - A streamed single-file M4B over **15 hours** is refused, and a shorter one is checked against
@@ -181,7 +191,8 @@ Audiobooks/<Author>/<Book>/...   downloaded tracks and cover.jpg
 
 All card writes are whole-file temp + rename.
 Runtime files live in `/tmp/q2-audiobookshelf.*`: `browse.sock` (Q2SPOT/1),
-`control.sock`, `state`, `urls`/`play`/`now` (the firmware queue) and `art/` (covers).
+`control.sock`, `state`, `urls`/`play`/`now`/`player` (the firmware queue and player request)
+and `art/` (covers).
 
 ## Development
 

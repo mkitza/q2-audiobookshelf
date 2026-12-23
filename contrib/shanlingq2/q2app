@@ -2,5 +2,6 @@ name=Audiobookshelf
 search=Search Audiobooks
 qr=0
 wifi=1
+player=1
 scrobble=0
 more=playing Bookshelf

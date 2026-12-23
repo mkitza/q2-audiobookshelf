@@ -49,19 +49,26 @@ func (a *app) playIntent(id string, fromStart bool) q2spot.Reply {
 	if len(rec.Tracks) == 0 {
 		return q2spot.Fail(q2spot.Unavailable, "The book has no audio tracks")
 	}
-	book := playback.RecordFrom(rec, a.player.RelayURL)
+	book := playback.RecordFrom(rec, a.player.RelayURL, a.player.CoverURL)
 	if a.streamM4BTooLong(rec, book) {
 		return q2spot.Fail(q2spot.Unavailable, "Too long to play on the Q2 — split it into parts")
 	}
-	start, toast := 0, "Playing"
+	toast := "Playing"
+	at := 0.0
 	if !fromStart {
-		at, src := a.player.Continue(id)
-		start = book.StartAt(at)
+		var src string
+		at, src = a.player.Continue(id)
 		if src != "none" {
 			toast = "Continuing at " + clock(at)
 		}
 	}
-	if err := a.player.Play(book, start, time.Now()); err != nil {
+	var err error
+	if fromStart {
+		err = a.player.Play(book, 0, time.Now())
+	} else {
+		err = a.player.PlayAt(book, at, time.Now())
+	}
+	if err != nil {
 		return q2spot.Fail(q2spot.Unavailable, cutMsg(err.Error()))
 	}
 	if note := streamNote(book); note != "" {
@@ -87,12 +94,12 @@ func (a *app) playChapter(id, arg string) q2spot.Reply {
 	if !ok || len(rec.Tracks) == 0 {
 		return q2spot.Fail(q2spot.Unavailable, "The book has no audio tracks")
 	}
-	book := playback.RecordFrom(rec, a.player.RelayURL)
+	book := playback.RecordFrom(rec, a.player.RelayURL, a.player.CoverURL)
 	if a.streamM4BTooLong(rec, book) {
 		return q2spot.Fail(q2spot.Unavailable, "Too long to play on the Q2 — split it into parts")
 	}
 	at := it.Media.Chapters[ch].Start
-	if err := a.player.Play(book, book.StartAt(at), time.Now()); err != nil {
+	if err := a.player.PlayAt(book, at, time.Now()); err != nil {
 		return q2spot.Fail(q2spot.Unavailable, cutMsg(err.Error()))
 	}
 	msg := "Playing from " + it.Media.Chapters[ch].Title
@@ -114,7 +121,7 @@ func (a *app) playTrack(id, arg string) q2spot.Reply {
 	if n < 1 || n > len(rec.Tracks) {
 		return q2spot.Fail(q2spot.Unavailable, "No such track")
 	}
-	book := playback.RecordFrom(rec, a.player.RelayURL)
+	book := playback.RecordFrom(rec, a.player.RelayURL, a.player.CoverURL)
 	if a.streamM4BTooLong(rec, book) {
 		return q2spot.Fail(q2spot.Unavailable, "Too long to play on the Q2 — split it into parts")
 	}
@@ -168,7 +175,7 @@ func (a *app) playingPage() q2spot.Reply {
 func bookPlayRows(a *app, rec library.BookRecord, at float64, has bool, id string) []q2spot.Row {
 	note := ""
 	if len(rec.Tracks) > 0 {
-		note = streamNote(playback.RecordFrom(rec, a.player.RelayURL))
+		note = streamNote(playback.RecordFrom(rec, a.player.RelayURL, a.player.CoverURL))
 	}
 	var rows []q2spot.Row
 	if has {

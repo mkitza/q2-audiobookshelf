@@ -15,7 +15,7 @@ identity keys, a `run` launcher, the app binary, and its icons. The app id SHALL
 
 #### Scenario: Installed card contents
 - **WHEN** the release zip is installed on the card
-- **THEN** the folder `.audiobookshelf/` contains `q2app`, `run`, the app binary, and both icons, and the q2app file carries exactly the keys `name=Audiobookshelf`, `search=Search Audiobooks`, `qr=1`, `wifi=1`, `scrobble=0`
+- **THEN** the folder `.audiobookshelf/` contains `q2app`, `run`, the app binary, and both icons, and the q2app file carries exactly the keys `name=Audiobookshelf`, `search=Search Audiobooks`, `qr=0`, `wifi=1`, `player=1`, `scrobble=0`, `more=playing Bookshelf`
 
 #### Scenario: Runtime paths derive from the app id
 - **WHEN** the app runs

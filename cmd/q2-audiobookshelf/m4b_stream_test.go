@@ -75,14 +75,14 @@ func TestStreamM4BTooLong(t *testing.T) {
 	// A 20 h streamed M4B is refused even with plenty of memory: over the 15 h stream line.
 	rec := library.BookRecord{ID: "li_long", Title: "A Little Hatred", Duration: 73163,
 		Tracks: []library.Track{{Index: 1, Ext: ".m4b", ContentURL: "/api/items/li_long/file/1"}}}
-	book := playback.RecordFrom(rec, a.player.RelayURL)
+	book := playback.RecordFrom(rec, a.player.RelayURL, a.player.CoverURL)
 	memAvailableKB = func() int64 { return 512 * 1024 }
 	if !a.streamM4BTooLong(rec, book) {
 		t.Fatal("20 h streamed M4B was allowed with 512 MB free")
 	}
 	// Under 15 h the actual sample count decides: 3.15 M samples need ~100 MB with the spare.
 	rec.Duration = 14 * 3600
-	book = playback.RecordFrom(rec, a.player.RelayURL)
+	book = playback.RecordFrom(rec, a.player.RelayURL, a.player.CoverURL)
 	memAvailableKB = func() int64 { return 60 * 1024 }
 	if !a.streamM4BTooLong(rec, book) {
 		t.Fatal("long-index streamed M4B was allowed with 60 MB free")
