@@ -2,7 +2,7 @@
 
 ## 1. Settings section
 
-- [x] 1.1 Add the Settings section (rows per spec, Library row conditional on multi-library servers) and verify the sections reply now carries 7 sections with the right rows
+- [x] 1.1 Add the Settings section (rows per spec, Library row conditional on multi-library servers) and verify the wheel-selected main menu now carries 7 rows with the right items
 - [x] 1.2 Implement Sign Out (press-twice confirm; clears credentials + stream-cache bookkeeping, leaves downloads; flush pending progress writes when the server is reachable) and verify a scripted sign-out leaves Downloaded intact and the next start at the sign-in page
 - [x] 1.3 Implement the Library picker (book libraries only; stores `libraryId`/`libraryName` in credentials; sections refetch at once) and verify a switch survives a restart and rebinds the browse sections
 - [x] 1.4 Implement Manage from Your Phone (QR page from Settings) and About (app version, server version, card space used) and verify the About figures against fixture records

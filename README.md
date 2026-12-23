@@ -54,10 +54,10 @@ With no stored sign-in the app shows two ways in:
 On start the stored token is re-validated with `GET /api/authorize`; a 401 returns to the sign-in
 page, and an unreachable server leaves the local sections (Downloaded, Downloads) usable.
 
-## The sections
+## The main menu
 
-The first level swipes through **Continue**, **Library**, **Series**, **Authors**, **Downloaded**,
-**Downloads** and **Settings**.
+The first level is an ordinary list menu selected with the wheel: **Continue**, **Library**,
+**Series**, **Authors**, **Downloaded**, **Downloads** and **Settings**.
 
 - **Continue** — in-progress books from the server (`title / Author · 43% · at 3:12:45`), podcasts
   excluded. Pressing a book opens its page with Continue/Play at the place the newest record says.

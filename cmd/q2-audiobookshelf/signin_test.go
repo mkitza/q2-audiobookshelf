@@ -286,9 +286,9 @@ func TestPhonePageOpenAndServe(t *testing.T) {
 	if !strings.Contains(kv["note"], "Press Return") {
 		t.Errorf("note %q", kv["note"])
 	}
-	// the signed-in root: sections, with the http banner (the fake server's URL is http)
+	// the signed-in root: the wheel-selected menu, with the http banner (the fake server is http)
 	m = a.device(q2spot.Request{ID: "4", Op: "menu"})
-	if m.Message != "sections" || len(m.Rows) != 8 || m.Rows[3].Title != "Authors" ||
+	if m.Message != "" || len(m.Rows) != 8 || m.Rows[3].Title != "Authors" ||
 		m.Rows[7].Title != "Signed in over unencrypted http" {
 		t.Fatalf("signed-in root: %+v", m)
 	}

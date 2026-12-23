@@ -25,6 +25,8 @@ Versions correspond to the milestones in [PLAN.md](PLAN.md) §16.
   - **Manage from Your Phone**: the signed-in phone page over the same key+PIN protected QR
     mechanism, showing account, playing book, libraries, toggles, sync queue and Sign Out.
   - **About**: app version, server version, card space used by downloads, server address.
+- The main menu is an ordinary wheel-selected list of the sections instead of sideways-swipe
+  tabs.
   - **Log** page (newest-first, paged) and per-book **Details** page (record state, server
     `updatedAt`, folder, track paths, missing files, or the server's facts when no record exists).
 - README with usage, install, security notes, codec list and development instructions; this

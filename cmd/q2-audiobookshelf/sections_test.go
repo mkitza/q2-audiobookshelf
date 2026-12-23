@@ -369,14 +369,14 @@ func artHave(t *testing.T, a *app, uri, context string) bool {
 	return cfg.Bounds().Max.X == 64
 }
 
-// TestSectionsReply is task 3.1: the signed-in root names the four sections, each with a search
-// row leading its page; the titles and contexts are the firmware's tab names.
+// TestSectionsReply is task 3.1: the signed-in root is an ordinary wheel-selected list menu
+// naming the sections, each opening its page; a section's page leads with a search row.
 func TestSectionsReply(t *testing.T) {
 	fke := newBrowseFke(t)
 	a := signedApp(t, fke)
 	r := a.device(q2spot.Request{ID: "1", Op: "menu"})
-	if r.Message != "sections" || len(r.Rows) != 7 {
-		t.Fatalf("root: %+v", r)
+	if r.Message != "" || len(r.Rows) != 7 {
+		t.Fatalf("root must be a plain list menu, not section tabs: %+v", r)
 	}
 	for i, want := range []string{"Continue", "Library", "Series", "Authors", "Downloaded", "Downloads", "Settings"} {
 		row := r.Rows[i]

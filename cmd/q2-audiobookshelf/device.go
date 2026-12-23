@@ -17,9 +17,9 @@ import (
 
 // The Q2's Audiobookshelf page (Q2SPOT/1, q2-pod's patch/addon.c, as q2-podcasts and q2-subsonic
 // draw theirs). Signed out it is the sign-in page: the phone row and the Type It Here fields.
-// Signed in the root names the sections (Continue, Library, Series, Authors), which the firmware
-// turns into sideways-swipeable tabs, each opened as op menu with the section's name as the
-// argument. The sign-in page listens (a port on the LAN, hold=1) only while the QR page is open:
+// Signed in the root is an ordinary wheel-selected list menu naming the sections (Continue,
+// Library, Series, Authors, Downloaded, Downloads, Settings); pressing one opens it as op menu
+// with the section's name as the argument. The sign-in page listens (a port on the LAN, hold=1) only while the QR page is open:
 // the firmware sends no word when that page opens or closes, so the app starts the page when the
 // phone row is pressed — the row turning into a `remote`, which opens the QR page — and stops it
 // at the first menu request after a gap longer than qrLeftAfter, which is the 2 s refresh coming
@@ -354,9 +354,9 @@ func (a *app) signInHere() q2spot.Reply {
 	return q2spot.Reply{Message: "Signed in to " + hostOnly(server)} // the re-ask draws the sections
 }
 
-// sections is the first level's signed-in shape (cap sections): six list rows the firmware turns
-// into sideways-swipeable tabs, each opened as op menu with the row's context as its argument.
-// Older firmware shows them as an ordinary list, the same presses opening the same pages.
+// sections is the signed-in root: an ordinary list menu the wheel selects from, one row per
+// section, each opened as op menu with the row's context as its argument. The reply deliberately
+// carries no "sections" message, so the firmware draws a list instead of swipeable tabs.
 func (a *app) sections() q2spot.Reply {
 	rows := []q2spot.Row{
 		list("menu", "Continue", "", "continue"),
@@ -374,7 +374,7 @@ func (a *app) sections() q2spot.Reply {
 		rows = append(rows, info("Signed in over unencrypted http",
 			"Prefer https or an API token")) // the once: the first step into a section clears it
 	}
-	return q2spot.Reply{Message: "sections", Rows: rows}
+	return q2spot.Reply{Rows: rows}
 }
 
 // notePlainHTTP sets the signed-in warning for a server whose address is http://.

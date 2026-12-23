@@ -2,20 +2,22 @@
 
 ## Purpose
 
-Browsing an Audiobookshelf server's book libraries on the Q2: the first-level sections (Continue,
-Library, Series, Authors), covers, the read-only book detail page, and search.
+Browsing an Audiobookshelf server's book libraries on the Q2: the wheel-selected main menu
+(Continue, Library, Series, Authors, Downloaded, Downloads, Settings), covers, the read-only book
+detail page, and search.
 
 ## Requirements
 
-### Requirement: First-level sections
-The app's first level SHALL be a `sections` reply the firmware swipes sideways through. In this
-capability: **Continue**, **Library**, **Series**, **Authors** — at most 8 sections total across
-the app. Every section's first row SHALL be a `search` row (the title-bar magnifying glass; under
+### Requirement: First-level main menu
+The app's first level SHALL be an ordinary wheel-selected list menu (not a `sections` reply the
+firmware turns into swipeable tabs). Its rows SHALL name **Continue**, **Library**, **Series**,
+**Authors**, **Downloaded**, **Downloads** and **Settings** in that order, each opening its page.
+Every browse section's first row SHALL be a `search` row (the title-bar magnifying glass; under
 Classic, which has no title bar, it stays a row).
 
-#### Scenario: Sections render in order
+#### Scenario: Main menu renders as a list
 - **WHEN** the user opens the app signed in
-- **THEN** the sections appear in the order Continue, Library, Series, Authors, each starting with a search row
+- **THEN** the wheel moves through the main menu rows in the order Continue, Library, Series, Authors, Downloaded, Downloads, Settings, and pressing one opens that page
 
 ### Requirement: Library section lists and paging
 The Library section SHALL list the chosen book library's items from

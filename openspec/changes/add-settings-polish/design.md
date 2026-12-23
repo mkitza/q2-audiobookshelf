@@ -2,7 +2,7 @@
 
 ## Context
 
-All daily behavior exists after add-playback-sync; the sections reply carries six sections and
+All daily behavior exists after add-playback-sync; the main menu carries six items and
 the plan reserves eight. This change is small by design: two toggles, one picker, one sign-out,
 an About row, diagnostics pages, docs, and the listing PR. Its deltas to `position-sync` and
 `download-sync` are purely ADDED requirements — the archived behaviors are unchanged.

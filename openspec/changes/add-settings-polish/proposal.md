@@ -44,7 +44,7 @@ sync toggle) and the automation a series listener expects (new books download th
 
 ## Impact
 
-- `config.json` gains the settings; the settings UI joins the sections reply (7 of 8 used).
+- `config.json` gains the settings; the settings UI joins the wheel-selected main menu list (7 of 8 items used).
 - The auto-download check reuses the sync engine's plan path (no second engine).
 - Repo/product work (not spec behavior): README, CHANGELOG, the listing PR text and its
   "not yet tried on a Q2" honesty per q2-pod's contribution rules.

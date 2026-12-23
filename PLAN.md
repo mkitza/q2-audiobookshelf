@@ -198,11 +198,11 @@ contrib/shanlingq2/        build.sh, package.py, test_launcher.py        (copy f
 
 ---
 
-## 6. The UI (sections and rows)
+## 6. The UI (main menu and rows)
 
-First level is a `sections` reply (the firmware swipes sideways between them, "Library 3/7"
-style). Every section's first row is a `search` row (title-bar magnifying glass; under Classic,
-which has no title bar, it stays a row). Up to 8 sections:
+The first level is an ordinary wheel-selected list menu naming the sections; pressing one opens
+its page. Every browse section's first row is a `search` row (title-bar magnifying glass; under
+Classic, which has no title bar, it stays a row). Up to 8 sections:
 
 | # | Section | Source | Rows |
 | --- | --- | --- | --- |
@@ -534,7 +534,7 @@ thresholds are conservative under them.)
 | `pages` replies | 10 pages then More… | limit=50; > 500 books end in **More…** like q2-subsonic's older mode |
 | Covers | ≤ 128 px | 64 px requested |
 | Card app slots | 64 apps | irrelevant |
-| Sections | 8 | exactly 7 used |
+| Menu sections | 8 | exactly 7 used |
 | Login rate limit | server-side | one 5 s retry, then stop |
 | WebP covers | server default | always `format=jpeg` |
 
