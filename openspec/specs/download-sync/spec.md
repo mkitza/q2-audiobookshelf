@@ -150,6 +150,20 @@ SHALL require a second "Download anyway" press. Multi-file books SHALL never tri
 - **WHEN** a 30-hour single-file M4B is selected
 - **THEN** the first press warns and the download starts only on a second "Download anyway" press
 
+### Requirement: Streamed single-file M4B memory guard
+Before queuing a streamed single-file M4B, the app SHALL read the MP4 sample count over HTTP
+Range and refuse the play when its index (28 bytes per sample plus 16 MB spare) would not fit
+the Q2's free memory. The refusal SHALL read as "Too long to play on the Q2 — split it into
+parts" and SHALL write no queue.
+
+#### Scenario: Too-long streamed M4B refused
+- **WHEN** Play or Continue starts a streamed single-file M4B whose sample index will not fit the Q2's free memory
+- **THEN** the app answers "Too long to play on the Q2 — split it into parts" and writes no queue
+
+#### Scenario: Streamed M4B that fits plays
+- **WHEN** a streamed single-file M4B's sample index fits the Q2's free memory
+- **THEN** the app queues its relay URLs as usual
+
 ### Requirement: Downloads progress UI
 While downloading, the Downloads section SHALL show live `progress` rows refreshed every
 2 seconds in the form `34% · 412 of 1200 MB · 8 min left` (the bar from the row's permille).

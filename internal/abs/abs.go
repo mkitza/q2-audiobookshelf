@@ -238,41 +238,53 @@ func (c *Client) request(ctx context.Context, method, path string, query url.Val
 
 // do sends one API request and decodes the JSON reply into out, when out isn't nil.
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, body, out any) error {
+	b, err := c.doRaw(ctx, method, path, query, body)
+	if err != nil || out == nil {
+		return err
+	}
+	if err := json.NewDecoder(bytes.NewReader(b)).Decode(out); err != nil {
+		return fmt.Errorf("the server's answer didn't parse: %w", err)
+	}
+	return nil
+}
+
+// doRaw sends one API request and returns its whole answer body (at most 8 MiB), after the
+// shared status checks. A few endpoints answer plain text ("OK"), so SetProgress needs the
+// bytes before deciding how to read them.
+func (c *Client) doRaw(ctx context.Context, method, path string, query url.Values, body any) ([]byte, error) {
 	var b []byte
 	if body != nil {
 		var err error
 		if b, err = json.Marshal(body); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	req, err := c.request(ctx, method, path, query, b)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return offline(err)
+		return nil, offline(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return ErrAuth
+		return nil, ErrAuth
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		return ErrNotFound
+		return nil, ErrNotFound
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return ErrRateLimited
+		return nil, ErrRateLimited
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("the server answered %s", resp.Status)
+		return nil, fmt.Errorf("the server answered %s", resp.Status)
 	}
-	if out == nil {
-		return nil
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, offline(err)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out); err != nil {
-		return fmt.Errorf("the server's answer didn't parse: %w", err)
-	}
-	return nil
+	return raw, nil
 }
 
 // get is a GET whose JSON reply is decoded into out.

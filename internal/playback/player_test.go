@@ -510,3 +510,41 @@ func TestRevive(t *testing.T) {
 		t.Errorf("currentTime %v, want 1250", got[0])
 	}
 }
+
+// TestScriptedListenPlainOK: a server that answers the position PATCH with plain "OK" (2.38)
+// is a delivered write — no pending park, no repeated write errors, and the record carries no
+// comparable stamp so Continue takes the server's own word.
+func TestScriptedListenPlainOK(t *testing.T) {
+	var patches int
+	mux := http.NewServeMux()
+	mux.HandleFunc("PATCH /api/me/progress/", func(w http.ResponseWriter, r *http.Request) {
+		patches++
+		w.Header().Set("Content-Type", "text/plain")
+		w.Write([]byte("OK"))
+	})
+	mux.HandleFunc("GET /api/me/progress/", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	c, err := abs.New(srv.URL, "tok", "q2-test", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	p := New(SideFromBase(filepath.Join(dir, "q2-test")), dir)
+	p.Client = func() *abs.Client { return c }
+	now := time.UnixMilli(1700000000000)
+	p.nowFunc = func() time.Time { return now }
+	if err := p.Play(threeTrackBook(), 2, now); err != nil {
+		t.Fatal(err)
+	}
+	step(t, p, playSeq(t, p), 2, "playing", 2010, 1000)
+	if patches != 1 {
+		t.Fatalf("%d PATCHes, want 1", patches)
+	}
+	b, ok := p.Position("li_book")
+	if !ok || b.Pending || b.Stamped || b.UpdatedAt != 0 || b.BookTime != 4010 {
+		t.Fatalf("delivered record %+v ok=%v", b, ok)
+	}
+}

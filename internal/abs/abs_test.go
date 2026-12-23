@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -583,5 +584,62 @@ func TestTrackStreamCallerCancel(t *testing.T) {
 	buf := make([]byte, 16)
 	if _, err := body.Read(buf); !errors.Is(err, context.Canceled) {
 		t.Fatalf("read after cancel: %v", err)
+	}
+}
+
+// TestSetProgressPlainOK: Audiobookshelf 2.38 answers PATCH /api/me/progress/:id with
+// 200 text/plain "OK" instead of the progress JSON. That is a delivered write with no stamp.
+func TestSetProgressPlainOK(t *testing.T) {
+	var got string
+	s := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "PATCH" || r.URL.Path != "/api/me/progress/li_1" {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		var body map[string]float64
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("body: %v", err)
+		}
+		got = fmt.Sprintf("%.0f/%.0f/%.2f", body["duration"], body["currentTime"], body["progress"])
+		w.Header().Set("Content-Type", "text/plain")
+		w.Write([]byte("OK"))
+	})
+	c := client(t, s)
+	stamp, err := c.SetProgress(context.Background(), "li_1", 3000, 1500, 0.5)
+	if err != nil {
+		t.Fatalf("plain OK: %v", err)
+	}
+	if stamp != 0 {
+		t.Errorf("stamp %d, want 0", stamp)
+	}
+	if got != "3000/1500/0.50" {
+		t.Errorf("body %q", got)
+	}
+}
+
+// TestSetProgressJSON keeps the older server shape working: the reply's lastUpdate is returned.
+func TestSetProgressJSON(t *testing.T) {
+	s := server(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"lastUpdate":1700000000123,"currentTime":1500}`))
+	})
+	c := client(t, s)
+	stamp, err := c.SetProgress(context.Background(), "li_1", 3000, 1500, 0.5)
+	if err != nil {
+		t.Fatalf("JSON reply: %v", err)
+	}
+	if stamp != 1700000000123 {
+		t.Errorf("stamp %d", stamp)
+	}
+}
+
+// TestSetProgressUnreadable: a 200 answer that is neither OK nor the progress JSON is an error,
+// so the caller parks the position as pending rather than mistaking it for delivery.
+func TestSetProgressUnreadable(t *testing.T) {
+	s := server(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("nope"))
+	})
+	c := client(t, s)
+	if _, err := c.SetProgress(context.Background(), "li_1", 3000, 1500, 0.5); err == nil {
+		t.Fatal("unreadable reply was taken as delivered")
 	}
 }

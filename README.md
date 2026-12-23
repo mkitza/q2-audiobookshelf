@@ -102,6 +102,10 @@ the server's search endpoint; under Classic it stays a row. Covers are fetched a
   route with the Bearer token attached server-side and forwards `Range` unchanged.
 - Streamed playback keeps the app alive: the status file holds standby off while a stream is read,
   and Q2 Pod's `addon_wake` restarts the app for a relay URL after it was stopped.
+- A streamed single-file M4B is checked against the Q2's free memory before it plays: the app
+  reads its MP4 sample count over HTTP Range (the check Q2 Pod makes for files on the card) and
+  refuses one whose index will not fit with **Too long to play on the Q2 — split it into parts**,
+  instead of letting the firmware index it over the network and stall.
 - **Continue** compares the server's `GET /api/me/progress/:itemId` (`lastUpdate`) with the app's
   local record (`progress.json`): the newest wins, and a pending local write is newest by
   construction. The app never invents a server timestamp.

@@ -50,6 +50,9 @@ func (a *app) playIntent(id string, fromStart bool) q2spot.Reply {
 		return q2spot.Fail(q2spot.Unavailable, "The book has no audio tracks")
 	}
 	book := playback.RecordFrom(rec, a.player.RelayURL)
+	if a.streamM4BTooLong(rec, book) {
+		return q2spot.Fail(q2spot.Unavailable, "Too long to play on the Q2 — split it into parts")
+	}
 	start, toast := 0, "Playing"
 	if !fromStart {
 		at, src := a.player.Continue(id)
@@ -85,6 +88,9 @@ func (a *app) playChapter(id, arg string) q2spot.Reply {
 		return q2spot.Fail(q2spot.Unavailable, "The book has no audio tracks")
 	}
 	book := playback.RecordFrom(rec, a.player.RelayURL)
+	if a.streamM4BTooLong(rec, book) {
+		return q2spot.Fail(q2spot.Unavailable, "Too long to play on the Q2 — split it into parts")
+	}
 	at := it.Media.Chapters[ch].Start
 	if err := a.player.Play(book, book.StartAt(at), time.Now()); err != nil {
 		return q2spot.Fail(q2spot.Unavailable, cutMsg(err.Error()))
@@ -109,6 +115,9 @@ func (a *app) playTrack(id, arg string) q2spot.Reply {
 		return q2spot.Fail(q2spot.Unavailable, "No such track")
 	}
 	book := playback.RecordFrom(rec, a.player.RelayURL)
+	if a.streamM4BTooLong(rec, book) {
+		return q2spot.Fail(q2spot.Unavailable, "Too long to play on the Q2 — split it into parts")
+	}
 	if err := a.player.Play(book, n-1, time.Now()); err != nil {
 		return q2spot.Fail(q2spot.Unavailable, cutMsg(err.Error()))
 	}

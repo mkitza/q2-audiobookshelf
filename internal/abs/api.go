@@ -1,6 +1,7 @@
 package abs
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -476,14 +477,22 @@ func (c *Client) GetProgress(ctx context.Context, id string) (ServerProgress, er
 
 // SetProgress writes the position (book time in seconds, its fraction, the book's length) and
 // returns the server's own lastUpdate from the reply, so the record never stamps itself with a
-// locally invented time when the server spoke.
+// locally invented time when the server spoke. Servers up to 2.38 answer a plain-text "OK"
+// with no stamp; that is a delivered write, and 0 says the server gave no comparable time.
 func (c *Client) SetProgress(ctx context.Context, id string, duration, currentTime, progress float64) (int64, error) {
-	var out ServerProgress
-	err := c.do(ctx, "PATCH", "/api/me/progress/"+esc(id), nil, map[string]float64{
+	raw, err := c.doRaw(ctx, "PATCH", "/api/me/progress/"+esc(id), nil, map[string]float64{
 		"duration": duration, "currentTime": currentTime, "progress": progress,
-	}, &out)
+	})
 	if err != nil {
 		return 0, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("OK")) {
+		return 0, nil
+	}
+	var out ServerProgress
+	if err := json.Unmarshal(trimmed, &out); err != nil {
+		return 0, fmt.Errorf("the server's answer didn't parse: %w", err)
 	}
 	return out.LastUpdate, nil
 }

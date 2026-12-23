@@ -34,6 +34,16 @@ Versions correspond to the milestones in [PLAN.md](PLAN.md) §16.
 - q2-pod listing PR text: `owner/q2-audiobookshelf Audiobookshelf` above `[Games]` in
   `sources.list` and one row in `docs/apps.md`.
 
+### Fixed
+
+- Progress writes against Audiobookshelf 2.38: its `PATCH /api/me/progress/:id` answers plain
+  `OK` instead of progress JSON, which the app took as a failed write and retried every few
+  seconds. A plain `OK` is now a delivered write with no server stamp.
+- Streaming a very long single-file M4B no longer stalls the Q2 at 0:00 and makes the device
+  unresponsive: the firmware's local-file sample-index memory guard does not see a relay URL,
+  so the app now checks the MP4 sample count over HTTP Range against `MemAvailable` before
+  queuing the stream and refuses with “Too long to play on the Q2 — split it into parts”.
+
 ## 0.4.0 — playback and position sync
 
 ### Added

@@ -319,8 +319,13 @@ func (p *Player) write(finished bool) {
 	} else {
 		stamp, err = c.SetProgress(ctx, id, s.book.Duration, at, fracOf)
 		if err == nil {
-			// The server's own stamp answers: the record carries it, never an invention.
-			p.deliveredLocked(id, track, at, s.book.Duration, stamp)
+			if stamp > 0 {
+				// The server's own stamp answers: the record carries it, never an invention.
+				p.deliveredLocked(id, track, at, s.book.Duration, stamp)
+			} else {
+				// A plain "OK" (servers up to 2.38) carries no stamp: delivered, nothing comparable.
+				p.deliveredPlainLocked(id, track, at, s.book.Duration)
+			}
 		}
 	}
 	if err != nil {
