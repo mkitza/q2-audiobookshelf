@@ -3,6 +3,7 @@ package sync
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -41,6 +42,23 @@ type fke struct {
 	log     []string       // "track id/idx", in order
 	active  atomic.Int32   // track answers being served right now
 	maxAct  atomic.Int32   // the most ever served at once
+
+	sidecar     map[string]*sidecarBook // item id → fake sidecar plan/parts
+	sidecarLog  []string                // sidecar requests: "METHOD path" (no query/token)
+	sidecarAuth []string                // Authorization header each sidecar request carried
+}
+
+type sidecarBook struct {
+	duration float64
+	parts    []sidecarPartSpec
+}
+
+type sidecarPartSpec struct {
+	title    string
+	start    float64
+	duration float64
+	planSize int64 // size advertised in the plan; the served bytes may differ
+	data     []byte
 }
 
 type bookSpec struct {
@@ -76,10 +94,104 @@ func (f *fke) handler() http.Handler {
 			f.manifest(w, strings.TrimPrefix(p, "/api/items/"))
 		case strings.HasPrefix(p, "/s/item/"):
 			f.track(w, r, strings.TrimPrefix(p, "/s/item/"))
+		case strings.HasPrefix(p, "/q2-audio/"):
+			f.sidecarHTTP(w, r)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
+}
+
+// sidecarHTTP is the fake sidecar: the same /q2-audio routes, Bearer-only auth, Range and HEAD.
+func (f *fke) sidecarHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.sidecarLog = append(f.sidecarLog, r.Method+" "+r.URL.Path)
+	f.sidecarAuth = append(f.sidecarAuth, r.Header.Get("Authorization"))
+	f.mu.Unlock()
+	if r.URL.Path == "/q2-audio/healthz" {
+		_, _ = w.Write([]byte("ok\n"))
+		return
+	}
+	if r.Header.Get("Authorization") != "Bearer jwt" {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	rest := strings.TrimPrefix(r.URL.Path, "/q2-audio/v1/items/")
+	id, tail, ok := strings.Cut(rest, "/")
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	f.mu.Lock()
+	book := f.sidecar[id]
+	f.mu.Unlock()
+	if book == nil {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if tail == "parts" {
+		type part struct {
+			Index    int     `json:"index"`
+			Start    float64 `json:"start"`
+			Duration float64 `json:"duration"`
+			Title    string  `json:"title"`
+			Bytes    int64   `json:"bytes"`
+		}
+		var ps []part
+		for i, sp := range book.parts {
+			size := sp.planSize
+			if size <= 0 {
+				size = int64(len(sp.data))
+			}
+			ps = append(ps, part{Index: i + 1, Start: sp.start, Duration: sp.duration,
+				Title: sp.title, Bytes: size})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"itemId": id,
+			"duration": book.duration, "parts": ps})
+		return
+	}
+	name, ok := strings.CutPrefix(tail, "parts/")
+	if !ok || !strings.HasSuffix(name, ".mp3") {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	var n int
+	if _, err := fmt.Sscanf(name, "%d.mp3", &n); err != nil || n < 1 || n > len(book.parts) {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	data := book.parts[n-1].data
+	w.Header().Set("Content-Type", "audio/mpeg")
+	w.Header().Set("Accept-Ranges", "bytes")
+	if r.Method == "HEAD" {
+		w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	from := 0
+	if v := r.Header.Get("Range"); v != "" {
+		fmt.Sscanf(v, "bytes=%d-", &from)
+	}
+	if from < 0 || from > len(data) {
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		return
+	}
+	if from > 0 {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, len(data)-1, len(data)))
+		w.Header().Set("Content-Length", fmt.Sprint(len(data)-from))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(data[from:])
+		return
+	}
+	w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (f *fke) sidecarRequests() ([]string, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.sidecarLog...), append([]string(nil), f.sidecarAuth...)
 }
 
 // manifest is an expanded item: the download manifest with two metadata layers (tracks,
@@ -999,5 +1111,95 @@ func TestLiveProgress(t *testing.T) {
 	waitDone(t, e)
 	if b := e.Snapshot().Books[0]; b.Have != b.Total {
 		t.Fatalf("have %d of %d at the end", b.Have, b.Total)
+	}
+}
+
+// TestMP3PartsDownload: a long single-file M4B is planned and downloaded as the sidecar's MP3
+// parts — no over-24h guard because the card gets MP3s — with exact part sizes resolved by HEAD,
+// numbered MP3 card files, and the token only in the Authorization header.
+func TestMP3PartsDownload(t *testing.T) {
+	part1 := []byte(strings.Repeat("A", 3000))
+	part2 := []byte(strings.Repeat("B", 4100))
+	f := &fke{
+		books: map[string]bookSpec{"li_long": {title: "Huge Book", author: "A", dur: 25 * 3600,
+			tracks: []trackSpec{{size: 1000, codec: "aac", ext: ".m4b"}}}},
+		sidecar: map[string]*sidecarBook{"li_long": {duration: 25 * 3600, parts: []sidecarPartSpec{
+			{title: "Part One", start: 0, duration: 45000, planSize: 2900, data: part1},
+			{title: "Part Two", start: 45000, duration: 45000, planSize: 4000, data: part2},
+		}}},
+	}
+	e, _, app, _ := openEngine(t, f)
+	ctx := context.Background()
+	if msg := e.Toggle(ctx, "li_long"); msg != "Added to Sync · 2 tracks" {
+		t.Fatalf("toggle toast: %q (a long M4B with MP3 parts must not warn)", msg)
+	}
+	rec := library.LoadBooks(app)["li_long"]
+	if rec == nil || !rec.MP3Mode() || len(rec.Parts) != 2 {
+		t.Fatalf("record after toggle: %+v", rec)
+	}
+	if rec.Parts[0].ContentURL != "/q2-audio/v1/items/li_long/parts/1.mp3" {
+		t.Fatalf("part URL: %q", rec.Parts[0].ContentURL)
+	}
+	if rec.Parts[0].Size != 2900 {
+		t.Fatalf("plan size not kept before download: %d", rec.Parts[0].Size)
+	}
+	plan, err := e.Plan(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Books) != 1 || len(plan.Books[0].Tracks) != 2 || plan.Books[0].SingleFile ||
+		plan.Books[0].LongM4B || plan.Books[0].VeryLongM4B {
+		t.Fatalf("plan: %+v", plan.Books)
+	}
+	if err := e.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, e)
+	rec = library.LoadBooks(app)["li_long"]
+	if rec == nil || len(rec.Parts) != 2 || len(rec.Files) != 3 { // two mp3s + cover.jpg
+		t.Fatalf("record after download: %+v", rec)
+	}
+	if rec.Parts[0].Size != int64(len(part1)) || rec.Parts[1].Size != int64(len(part2)) {
+		t.Fatalf("exact sizes not stored: %+v", rec.Parts)
+	}
+	for i, want := range []struct {
+		name string
+		data []byte
+	}{{"01 - Part One.mp3", part1}, {"02 - Part Two.mp3", part2}} {
+		path := filepath.Join(rec.Folder, want.name)
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("card file %s: %v (files %v)", want.name, err, rec.Files)
+		}
+		if !bytes.Equal(got, want.data) {
+			t.Errorf("%s bytes differ (part %d)", want.name, i+1)
+		}
+	}
+	if reqs := f.requests(); len(reqs) != 0 {
+		t.Errorf("original M4B track fetched instead of sidecar parts: %v", reqs)
+	}
+	logs, auths := f.sidecarRequests()
+	if len(logs) == 0 {
+		t.Fatal("sidecar was never asked")
+	}
+	for i, l := range logs {
+		if strings.Contains(l, "token") || strings.Contains(l, "?") {
+			t.Errorf("sidecar request URL carries a query: %q", l)
+		}
+		if strings.HasSuffix(l, "/q2-audio/healthz") {
+			continue
+		}
+		if auths[i] != "Bearer jwt" {
+			t.Errorf("sidecar request %q auth header %q", l, auths[i])
+		}
+	}
+	hadHead := false
+	for _, l := range logs {
+		if strings.HasPrefix(l, "HEAD ") {
+			hadHead = true
+		}
+	}
+	if !hadHead {
+		t.Error("no HEAD request to resolve exact part sizes")
 	}
 }

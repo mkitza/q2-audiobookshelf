@@ -58,7 +58,7 @@ func (e *Engine) Snapshot() Snap {
 		if rec := books[en.ItemID]; rec != nil {
 			b.Title = first(b.Title, rec.Title)
 			b.Author = first(b.Author, rec.Author)
-			b.OnCard = e.onCard(*rec) == len(rec.Tracks) && len(rec.Tracks) > 0
+			b.OnCard = e.onCard(*rec) == len(rec.PlayTracks()) && len(rec.PlayTracks()) > 0
 			if b.Phase == "" {
 				b.Phase = PhaseWaiting
 				if b.OnCard {

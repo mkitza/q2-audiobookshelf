@@ -2,13 +2,17 @@ package library
 
 import (
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"q2-audiobookshelf/internal/abs"
+	"q2-audiobookshelf/internal/mp3parts"
 	"q2-audiobookshelf/internal/q2"
 )
 
@@ -33,19 +37,22 @@ type Track struct {
 // BookRecord is one book the app knows: the manifest it fetched (the download plan's source),
 // and what landed on the card. It is the books.json entry and the UI's offline memory.
 type BookRecord struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	Author    string    `json:"author"` // the first author's name
-	Series    string    `json:"series,omitempty"`
-	Sequence  string    `json:"sequence,omitempty"`
-	Duration  float64   `json:"duration"`
-	Size      int64     `json:"size"`               // the manifest's whole-book bytes
-	Updated   int64     `json:"updated,omitempty"`  // the server's updatedAt (ms) at fetch time
-	Finished  bool      `json:"finished,omitempty"` // the server's isFinished at fetch time
-	FetchedAt time.Time `json:"fetchedAt"`
-	Tracks    []Track   `json:"tracks"`
-	Folder    string    `json:"folder,omitempty"` // the book's folder under Audiobooks/, absolute
-	Files     []string  `json:"files,omitempty"`  // what the app wrote: tracks, then cover.jpg
+	ID        string        `json:"id"`
+	Title     string        `json:"title"`
+	Author    string        `json:"author"` // the first author's name
+	Series    string        `json:"series,omitempty"`
+	Sequence  string        `json:"sequence,omitempty"`
+	Duration  float64       `json:"duration"`
+	Size      int64         `json:"size"`               // the manifest's whole-book bytes
+	Updated   int64         `json:"updated,omitempty"`  // the server's updatedAt (ms) at fetch time
+	Finished  bool          `json:"finished,omitempty"` // the server's isFinished at fetch time
+	FetchedAt time.Time     `json:"fetchedAt"`
+	Tracks    []Track       `json:"tracks"`
+	Chapters  []abs.Chapter `json:"chapters,omitempty"` // server chapters, for planning MP3 parts
+	MP3       bool          `json:"mp3,omitempty"`      // the Q2 uses the derived MP3 parts instead of the source file
+	Parts     []Track       `json:"parts,omitempty"`    // derived MP3 parts; downloaded as numbered card files
+	Folder    string        `json:"folder,omitempty"`   // the book's folder under Audiobooks/, absolute
+	Files     []string      `json:"files,omitempty"`    // what the app wrote: tracks, then cover.jpg
 }
 
 // SingleFile is whether the book is one M4B/M4A file, named by its title alone. The extension
@@ -61,6 +68,108 @@ func (r BookRecord) SingleFile() bool {
 	}
 	ext = strings.ToLower(ext)
 	return ext == ".m4b" || ext == ".m4a"
+}
+
+// MP3Mode is whether this record uses the derived MP3 parts. A downloaded MP3-parts book keeps
+// MP3Mode even when the sidecar is unreachable: its files are local MP3s.
+func (r BookRecord) MP3Mode() bool { return r.MP3 && len(r.Parts) > 0 }
+
+// PlayTracks is the track list playback, relay lookup and the UI should use: the derived MP3
+// parts in MP3 mode, otherwise the server manifest's tracks.
+func (r BookRecord) PlayTracks() []Track {
+	if r.MP3Mode() {
+		return r.Parts
+	}
+	return r.Tracks
+}
+
+// CardSingleFile is whether the card's files use the single-file <Book>.m4b layout. An MP3-parts
+// book always uses numbered `<NN> - <part>.mp3` files even though the server file is one M4B.
+func (r BookRecord) CardSingleFile() bool { return r.SingleFile() && !r.MP3Mode() }
+
+// SidecarPartURL is the sidecar route for one part of a book. The server origin is prepended by
+// the Abs client; the token travels in a header server-side, never in this URL.
+func SidecarPartURL(itemID string, index int) string {
+	return "/q2-audio/v1/items/" + url.PathEscape(itemID) + "/parts/" +
+		strconv.Itoa(index) + ".mp3"
+}
+
+// BuildParts turns the record's duration and chapters into derived MP3 tracks. It does not
+// change the record; EnableMP3 stores the result and marks the record as MP3 mode.
+func (r BookRecord) BuildParts() []Track {
+	plan := mp3parts.Plan(r.Duration, r.Chapters)
+	if len(plan) == 0 {
+		return nil
+	}
+	out := make([]Track, 0, len(plan))
+	for _, p := range plan {
+		out = append(out, Track{
+			Index: p.Index, StartOffset: p.Start, Duration: p.Duration,
+			Title: p.Title, Filename: p.Title + ".mp3", Ext: ".mp3",
+			Size: p.Bytes, Codec: "mp3",
+			ContentURL: SidecarPartURL(r.ID, p.Index),
+		})
+	}
+	return out
+}
+
+// BuildPartsFromPlan builds tracks from the sidecar's own part plan, so the app and sidecar
+// always agree on part boundaries even if a cached chapter list is stale.
+func (r BookRecord) BuildPartsFromPlan(plan []abs.SidecarPart) []Track {
+	if len(plan) == 0 {
+		return nil
+	}
+	out := make([]Track, 0, len(plan))
+	for i, p := range plan {
+		idx := p.Index
+		if idx <= 0 {
+			idx = i + 1
+		}
+		title := p.Title
+		if title == "" {
+			title = "Part " + strconv.Itoa(idx)
+		}
+		size := p.Bytes
+		if size <= 0 {
+			size = mp3parts.EstimateBytes(p.Duration)
+		}
+		out = append(out, Track{
+			Index: idx, StartOffset: p.Start, Duration: p.Duration,
+			Title: title, Filename: title + ".mp3", Ext: ".mp3",
+			Size: size, Codec: "mp3",
+			ContentURL: SidecarPartURL(r.ID, idx),
+		})
+	}
+	return out
+}
+
+// EnableMP3 switches a single-file M4B/M4A record to derived MP3 parts from the sidecar's plan.
+func (r *BookRecord) EnableMP3WithPlan(plan []abs.SidecarPart) bool {
+	if !r.SingleFile() || r.Duration <= 0 {
+		return false
+	}
+	parts := r.BuildPartsFromPlan(plan)
+	if len(parts) == 0 {
+		return false
+	}
+	r.Parts, r.MP3 = parts, true
+	return true
+}
+
+// EnableMP3 switches a single-file M4B/M4A record to the derived MP3 parts. It reports whether
+// the record is in MP3 mode afterwards; a multi-file book or one without a duration stays as is.
+func (r *BookRecord) EnableMP3() bool {
+	if !r.SingleFile() || r.Duration <= 0 {
+		return false
+	}
+	if len(r.Parts) == 0 {
+		r.Parts = r.BuildParts()
+	}
+	if len(r.Parts) == 0 {
+		return false
+	}
+	r.MP3 = true
+	return true
 }
 
 // Books is the books.json set, by item id.

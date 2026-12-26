@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -400,8 +401,15 @@ func (c *Client) TrackStream(ctx context.Context, rel string, from int64) (io.Re
 // own headers (Content-Range, Content-Length) intact for the relay to pass on; only 200 and
 // 206 return — everything else is an error, the body closed.
 func (c *Client) StreamRange(ctx context.Context, rel, rangeHdr string) (*http.Response, error) {
+	return c.streamRangeURL(ctx, c.MediaURL(rel), rangeHdr)
+}
+
+// streamRangeURL opens one media GET through the stall-guarded media client. The caller supplies
+// the complete URL; token placement is decided by the caller (Abs media uses ?token=, the
+// sidecar uses the Authorization header only).
+func (c *Client) streamRangeURL(ctx context.Context, u, rangeHdr string) (*http.Response, error) {
 	rctx, cancel := context.WithCancel(ctx)
-	req, err := http.NewRequestWithContext(rctx, "GET", c.MediaURL(rel), nil)
+	req, err := http.NewRequestWithContext(rctx, "GET", u, nil)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -432,6 +440,122 @@ func (c *Client) StreamRange(ctx context.Context, rel, rangeHdr string) (*http.R
 	}
 	resp.Body = newStallBody(resp.Body, cancel, c.idle)
 	return resp, nil
+}
+
+// SidecarPrefix is the path prefix the sidecar transcoder is served under on the Abs origin.
+const SidecarPrefix = "/q2-audio/"
+
+// IsSidecarURL reports whether rel belongs to the sidecar rather than Abs's static media route.
+func IsSidecarURL(rel string) bool { return strings.HasPrefix(rel, SidecarPrefix) }
+
+// sidecarURL resolves a sidecar-relative path against the server's origin, deliberately without
+// the ?token= query Abs media URLs use: the sidecar receives the Bearer header server-side and
+// reverse-proxy logs never see a credential in a URL.
+func (c *Client) sidecarURL(rel string) string {
+	if !strings.HasPrefix(rel, "/") {
+		rel = "/" + rel
+	}
+	return c.base + rel
+}
+
+// StreamRangeSidecar opens a sidecar part through the stall-guarded media client, passing Range
+// verbatim and authenticating with the Authorization header only.
+func (c *Client) StreamRangeSidecar(ctx context.Context, rel, rangeHdr string) (*http.Response, error) {
+	if !IsSidecarURL(rel) {
+		return nil, ErrNotFound
+	}
+	return c.streamRangeURL(ctx, c.sidecarURL(rel), rangeHdr)
+}
+
+// SidecarAvailable checks the sidecar's unauthenticated health endpoint, bounded by ctx.
+func (c *Client) SidecarAvailable(ctx context.Context) bool {
+	req, err := http.NewRequestWithContext(ctx, "GET", c.sidecarURL(SidecarPrefix+"healthz"), nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("User-Agent", c.agent)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64))
+	return resp.StatusCode == http.StatusOK
+}
+
+// SidecarPart is one entry of GET /q2-audio/v1/items/:id/parts.
+type SidecarPart struct {
+	Index    int     `json:"index"`
+	Start    float64 `json:"start"`
+	Duration float64 `json:"duration"`
+	Title    string  `json:"title"`
+	Bytes    int64   `json:"bytes"`
+}
+
+// SidecarParts asks the sidecar for the item's MP3 part plan. It authenticates with the Bearer
+// header only; a missing sidecar is ErrNotFound (the proxy's 404) or a transport error.
+func (c *Client) SidecarParts(ctx context.Context, id string) ([]SidecarPart, error) {
+	u := c.sidecarURL(SidecarPrefix + "v1/items/" + url.PathEscape(id) + "/parts")
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", c.agent)
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, offline(err)
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return nil, ErrAuth
+	case resp.StatusCode == http.StatusNotFound:
+		return nil, ErrNotFound
+	case resp.StatusCode != http.StatusOK:
+		return nil, fmt.Errorf("the sidecar answered %s", resp.Status)
+	}
+	var out struct {
+		Parts []SidecarPart `json:"parts"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+		return nil, err
+	}
+	if len(out.Parts) == 0 {
+		return nil, errors.New("the sidecar planned no parts")
+	}
+	return out.Parts, nil
+}
+
+// SidecarSize asks the sidecar for a cached/generated part's exact length via HEAD. The first
+// ask may trigger encoding, so the caller gives it a generous context.
+func (c *Client) SidecarSize(ctx context.Context, rel string) (int64, error) {
+	if !IsSidecarURL(rel) {
+		return 0, ErrNotFound
+	}
+	req, err := http.NewRequestWithContext(ctx, "HEAD", c.sidecarURL(rel), nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("User-Agent", c.agent)
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := c.media.Do(req)
+	if err != nil {
+		return 0, offline(err)
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return 0, ErrAuth
+	case resp.StatusCode == http.StatusNotFound:
+		return 0, ErrNotFound
+	case resp.StatusCode != http.StatusOK:
+		return 0, fmt.Errorf("the sidecar answered %s", resp.Status)
+	}
+	if resp.ContentLength < 0 {
+		return 0, errors.New("the sidecar gave no part length")
+	}
+	return resp.ContentLength, nil
 }
 
 // MeResult is GET /api/me's reply, as far as the app reads it.

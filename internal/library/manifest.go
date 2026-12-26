@@ -37,20 +37,28 @@ func RecordFromItem(it abs.Item) BookRecord {
 	mime := map[int]string{}
 	mimeName := map[string]string{}
 	for _, af := range it.Media.AudioFiles {
+		name, ext := af.Metadata.Filename, af.Metadata.Ext
+		if name == "" {
+			name = af.Filename
+		}
+		if ext == "" {
+			ext = af.Ext
+		}
 		if c := normCodec(af.Codec); c != "" {
 			codec[af.Index] = c
-			byName[af.Filename] = c
-			byExt[af.Ext] = c
+			byName[name] = c
+			byExt[ext] = c
 		}
 		if c := mimeCodec(af.MimeType); c != "" {
 			mime[af.Index] = c
-			mimeName[af.Filename] = c
+			mimeName[name] = c
 		}
 	}
 	m := it.Media.Metadata
 	rec := BookRecord{
 		ID: it.ID, Title: m.Title, Duration: it.Media.Duration, Size: it.Media.Size,
 		Updated: int64(it.Updated), FetchedAt: time.Now(),
+		Chapters: append([]abs.Chapter(nil), it.Media.Chapters...),
 	}
 	if it.Progress != nil {
 		rec.Finished = it.Progress.IsFinished
@@ -144,11 +152,41 @@ func (s *Store) Manifest(ctx context.Context, id string) (BookRecord, error) {
 		// routine refresh would then look like an unowned book and everything would download
 		// again into a fresh ` (2)` folder.
 		rec.Folder, rec.Files, rec.Finished = old.Folder, old.Files, old.Finished
+		if old.MP3Mode() {
+			// Keep the card's exact part sizes and URLs when the server's part plan still
+			// matches; a changed chapter plan derives fresh parts (a Re-download brings them
+			// down under their new names).
+			rec.MP3 = true
+			fresh := rec.BuildParts()
+			if samePartPlan(old.Parts, fresh) {
+				rec.Parts = old.Parts
+			} else {
+				rec.Parts = fresh
+				if len(rec.Parts) == 0 {
+					rec.MP3 = false
+				}
+			}
+		}
 	}
 	if err := MutateBooks(s.Dir, func(all Books) { all[id] = &rec }); err != nil {
 		return rec, err
 	}
 	return rec, nil
+}
+
+// samePartPlan reports whether two MP3 part lists describe the same ranges and titles, so a
+// manifest refresh can keep the record's exact sizes and downloaded file names.
+func samePartPlan(a, b []Track) bool {
+	if len(a) != len(b) || len(a) == 0 {
+		return false
+	}
+	for i := range a {
+		if a[i].Index != b[i].Index || a[i].Title != b[i].Title ||
+			a[i].StartOffset != b[i].StartOffset || a[i].Duration != b[i].Duration {
+			return false
+		}
+	}
+	return true
 }
 
 // itemUpdatedAt is an item's updatedAt from the library's minified items, walking their pages

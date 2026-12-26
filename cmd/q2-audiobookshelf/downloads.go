@@ -157,7 +157,9 @@ func (a *app) dbookPage(id string) q2spot.Reply {
 	}
 	var rows []q2spot.Row
 	state := "Downloaded"
-	if rec.SingleFile() {
+	if rec.MP3Mode() {
+		state += " · " + plural(len(rec.Parts), "MP3 part")
+	} else if rec.SingleFile() {
 		state += " · one file"
 	}
 	rows = append(rows, info(rec.Title,
@@ -186,7 +188,7 @@ func (a *app) dbookPage(id string) q2spot.Reply {
 		actCtx("dcontinue", "Continue", contSub, id),
 		actCtx("dplay", "Play from start", "", id),
 		actCtx("dremove", "Remove", "From the card — press twice", id),
-		list("dtracks", "Chapters", plural(len(rec.Tracks), "track"), id),
+		list("dtracks", "Chapters", plural(len(rec.PlayTracks()), "track"), id),
 		actCtx("dredownload", "Re-download", "Check the server for changes", id),
 		list("details", "Details", "Record, paths, server updated", id))
 	if rec.Finished {
@@ -209,12 +211,12 @@ func (a *app) dtracksPage(id string) q2spot.Reply {
 	if !ok {
 		return q2spot.Fail(q2spot.Unavailable, "Not downloaded")
 	}
-	if rec.SingleFile() {
+	if rec.CardSingleFile() {
 		return q2spot.Reply{Rows: []q2spot.Row{info("One file",
 			"The firmware reads its chapters from the file")}}
 	}
 	var rows []q2spot.Row
-	for _, t := range rec.Tracks {
+	for _, t := range rec.PlayTracks() {
 		// A press plays from the track: the queue starts there, streamed when the file
 		// is not on the card.
 		rows = append(rows, actCtx("dtrackplay", fmtIdx(t.Index)+" · "+trackTitle(t),

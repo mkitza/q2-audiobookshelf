@@ -3,6 +3,29 @@
 All notable changes to q2-audiobookshelf, the Audiobookshelf client for the Shanling Q2.
 Versions correspond to the milestones in [PLAN.md](PLAN.md) §16.
 
+## 0.6.0 — MP3 parts
+
+### Added
+
+- **MP3 sidecar** (`cmd/q2-audiomp3`, `internal/sidecar`): a local service that runs beside a
+  stock Audiobookshelf, validates the caller's existing Bearer token, reads the same read-only
+  audiobook mounts, encodes single-file M4B/M4A books into cached MP3 parts with ffmpeg (64 kbps
+  mono CBR default), and serves `/q2-audio/` health, plan, HEAD and Range endpoints. Encodes are
+  singleflight per part, bounded in concurrency, written atomically, and cache-pruned by size.
+- **Shared MP3 part planner** (`internal/mp3parts`): uses valid chapters, splits overlong
+  chapters, covers gaps/overlaps continuously, and falls back to fixed-length parts.
+- **MP3 playback on the Q2**: all single-file M4B/M4A books prefer the sidecar's MP3 parts when
+  reachable, in a virtual multi-part queue whose lines remain loopback relay URLs; the token is
+  attached server-side only. Chapter jumps, Continue/resume seeks, progress and Revive work in
+  book time. Existing downloaded native M4Bs stay native; an unreachable sidecar falls back to
+  native playback.
+- **MP3 downloads**: sidecar parts are planned and downloaded with Range resume/retry/remove and
+  re-download into numbered MP3 files, exact sizes resolved by HEAD, and play locally offline
+  without Audiobookshelf or the sidecar. Long single-file books bypass the native 15 h/24 h M4B
+  guards when MP3 parts are available.
+- Hermetic sidecar/app tests (fake and real ffmpeg, full-stack app test through the real sidecar
+  handler) and env-gated read-only integration tests (`Q2ABS_INTEG`/`Q2MP3_INTEG`).
+
 ## 0.5.0 — settings and polish
 
 ### Added

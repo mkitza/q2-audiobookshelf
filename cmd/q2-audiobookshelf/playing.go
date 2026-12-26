@@ -46,7 +46,7 @@ func (a *app) playIntent(id string, fromStart bool) q2spot.Reply {
 		return q2spot.Fail(q2spot.Unavailable,
 			"Not on the card — press Download while the server is in reach")
 	}
-	if len(rec.Tracks) == 0 {
+	if len(rec.PlayTracks()) == 0 {
 		return q2spot.Fail(q2spot.Unavailable, "The book has no audio tracks")
 	}
 	book := playback.RecordFrom(rec, a.player.RelayURL, a.player.CoverURL)
@@ -91,7 +91,7 @@ func (a *app) playChapter(id, arg string) q2spot.Reply {
 		return q2spot.Fail(q2spot.Unavailable, "No such chapter")
 	}
 	rec, ok := a.playRecordItem(it)
-	if !ok || len(rec.Tracks) == 0 {
+	if !ok || len(rec.PlayTracks()) == 0 {
 		return q2spot.Fail(q2spot.Unavailable, "The book has no audio tracks")
 	}
 	book := playback.RecordFrom(rec, a.player.RelayURL, a.player.CoverURL)
@@ -115,10 +115,10 @@ func (a *app) playChapter(id, arg string) q2spot.Reply {
 func (a *app) playTrack(id, arg string) q2spot.Reply {
 	n := atoi(arg)
 	rec, ok := a.playRecord(id)
-	if !ok || len(rec.Tracks) == 0 {
+	if !ok || len(rec.PlayTracks()) == 0 {
 		return q2spot.Fail(q2spot.Unavailable, "Not downloaded")
 	}
-	if n < 1 || n > len(rec.Tracks) {
+	if n < 1 || n > len(rec.PlayTracks()) {
 		return q2spot.Fail(q2spot.Unavailable, "No such track")
 	}
 	book := playback.RecordFrom(rec, a.player.RelayURL, a.player.CoverURL)
@@ -155,10 +155,10 @@ func (a *app) playingPage() q2spot.Reply {
 		} else {
 			rows = append(rows, actCtx("syncadd", "Download", "To the card's Audiobooks", id))
 		}
-		if rec.SingleFile() {
+		if rec.CardSingleFile() {
 			rows = append(rows, info("Chapters", "The firmware reads them from the file"))
 		} else {
-			rows = append(rows, list("dtracks", "Chapters", plural(len(rec.Tracks), "track"), id))
+			rows = append(rows, list("dtracks", "Chapters", plural(len(rec.PlayTracks()), "track"), id))
 		}
 	} else {
 		// The book's facts never arrived (signed out since the queue went out): the
@@ -174,7 +174,7 @@ func (a *app) playingPage() q2spot.Reply {
 // is under way, Play when it is not. note names what streams, when anything does.
 func bookPlayRows(a *app, rec library.BookRecord, at float64, has bool, id string) []q2spot.Row {
 	note := ""
-	if len(rec.Tracks) > 0 {
+	if len(rec.PlayTracks()) > 0 {
 		note = streamNote(playback.RecordFrom(rec, a.player.RelayURL, a.player.CoverURL))
 	}
 	var rows []q2spot.Row

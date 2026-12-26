@@ -73,7 +73,7 @@ func m4bIndexTooLong(samples uint64, availKB int64) bool {
 // has no firmware check to stop it, even when MemAvailable still reads high before the player
 // allocates. Under it, the actual sample count decides.
 func (a *app) streamM4BTooLong(rec library.BookRecord, book playback.Book) bool {
-	if !rec.SingleFile() || streamNote(book) == "" {
+	if !rec.CardSingleFile() || streamNote(book) == "" {
 		return false
 	}
 	if rec.Duration > sync.M4BWarnHours*3600 {

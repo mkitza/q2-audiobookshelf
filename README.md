@@ -92,8 +92,39 @@ the server's search endpoint; under Classic it stays a row. Covers are fetched a
   checked before each track.
 - A single-file **M4B/M4A** uses the firmware's chapter support. Because the firmware indexes the
   whole file in RAM, books over **15 hours** warn before downloading and books over **24 hours**
-  need a second press to add. Multi-file books are unaffected.
+  need a second press to add — unless the MP3 sidecar below is available, in which case the book
+  downloads as MP3 parts and neither guard applies. Multi-file books are unaffected.
 - A book deleted by hand from the card drops out of **Downloaded** and the sync set.
+
+## MP3 parts (optional server sidecar)
+
+A small companion service, `q2-audiomp3`, can run beside a stock Audiobookshelf installation and
+serve MP3 parts cut from single-file M4B/M4A books. When it answers at the same origin under
+`/q2-audio/`, the Q2 app uses those parts for **every** single-file `.m4b`/`.m4a` book, short or
+long:
+
+- Streaming queues and downloads become MP3 parts (64 kbps mono by default), so the firmware no
+  longer indexes one huge M4B in RAM; books over 15/24 hours download normally.
+- Part boundaries follow the server's chapters where usable, split overlong chapters, and fall
+  back to fixed-length parts (about 10 minutes each). Chapter jumps, Continue, resume and progress
+  keep working in book time.
+- Downloaded parts are numbered MP3 files (`01 - <title>.mp3`, …) in the book's folder and play
+  fully offline. Existing downloaded native M4B files stay as they are until removed and
+  re-downloaded; without sidecar reachability playback and downloads fall back to the native M4B.
+- The sidecar validates the app's existing Audiobookshelf Bearer token, never stores a separate
+  server key, reads the audiobook mounts read-only, and caches encoded parts locally. The token
+  stays in the `Authorization` header server-side — never in queue lines, relay URLs or logs.
+
+Run it on a host with the same read-only audiobook mounts and an ffmpeg binary (see
+`cmd/q2-audiomp3`):
+
+```sh
+q2-audiomp3 -addr :8080 -abs http://audiobookshelf:80 \
+  -root /audiobooks-en -root /audiobooks-de -cache /cache
+```
+
+Put it behind the Audiobookshelf reverse proxy under `/q2-audio/` (or use a separate origin and
+route as appropriate). Deployment changes on the server are intentionally separate from the app.
 
 ## Listening and progress sync
 
@@ -112,11 +143,12 @@ the server's search endpoint; under Classic it stays a row. Covers are fetched a
   from start and track rows start at the track's beginning.
 - Streamed playback keeps the app alive: the status file holds standby off while a stream is read,
   and Q2 Pod's `addon_wake` restarts the app for a relay URL after it was stopped.
-- A streamed single-file M4B over **15 hours** is refused, and a shorter one is checked against
-  the Q2's free memory: the app reads its MP4 sample count over HTTP Range (the check Q2 Pod
-  makes for files on the card) and refuses one whose index will not fit with **Too long to play
-  on the Q2 — split it into parts**, instead of letting the firmware index it over the network
-  and stall. The log records the sample count, memory needed and memory available.
+- A streamed native single-file M4B over **15 hours** is refused, and a shorter one is checked
+  against the Q2's free memory: the app reads its MP4 sample count over HTTP Range (the check Q2
+  Pod makes for files on the card) and refuses one whose index will not fit with **Too long to
+  play on the Q2 — split it into parts**, instead of letting the firmware index it over the
+  network and stall. The log records the sample count, memory needed and memory available. When
+  the MP3 sidecar serves the book as MP3 parts, this native M4B guard does not apply.
 - **Continue** compares the server's `GET /api/me/progress/:itemId` (`lastUpdate`) with the app's
   local record (`progress.json`): the newest wins, and a pending local write is newest by
   construction. The app never invents a server timestamp.
@@ -207,7 +239,9 @@ python3 contrib/shanlingq2/test_launcher.py
 `build.sh` cross-compiles `GOOS=linux GOARCH=mipsle GOMIPS=softfloat`, sets the MIPS
 `nan2008` ABI flag in `package.py`, and writes
 `target/shanlingq2/q2-audiobookshelf-vX.Y-ZZZZZZZ.zip` plus `audiobookshelf.zip` (the name a
-release attaches). Release notes for 0.1–0.5 are in [CHANGELOG.md](CHANGELOG.md).
+release attaches). Release notes for 0.1–0.6 are in [CHANGELOG.md](CHANGELOG.md). The optional
+server-side MP3 sidecar builds separately with `go build ./cmd/q2-audiomp3` (same Go standard
+library only; it shells out to ffmpeg).
 
 For manual checks without a server, `contrib/emulator/absfake` is a small stand-in
 Audiobookshelf server with fixtures (`go run ./contrib/emulator/absfake -addr :8099`); see
@@ -219,6 +253,10 @@ tests do not change library data):
 ```sh
 Q2ABS_INTEG=http://your-server:28086 Q2ABS_TOKEN=<api-token> \
   go test -run Integ ./internal/abs/ -v
+
+# sidecar integration (Q2MP3_INTEG defaults to Q2ABS_INTEG when /q2-audio/ shares the origin)
+Q2ABS_INTEG=http://your-server:28086 Q2ABS_TOKEN=<api-token> Q2MP3_INTEG=http://your-server:28086 \
+  go test -run Integ ./internal/sidecar/ -v
 ```
 
 ### Layout
@@ -226,9 +264,12 @@ Q2ABS_INTEG=http://your-server:28086 Q2ABS_TOKEN=<api-token> \
 - `cmd/q2-audiobookshelf/` — main, Q2SPOT pages (sections, book, downloads, playing, settings),
   sign-in and phone management pages, playback wiring.
 - `internal/abs/` — Audiobookshelf HTTP client (login, libraries, items, search, covers, progress,
-  stream range).
-- `internal/library/` — credentials, records (`books.json`), manifest cache, cover art, store
-  cache and the library views.
+  stream range, sidecar plan/HEAD/range routes).
+- `internal/library/` — credentials, records (`books.json`, including derived MP3 parts), manifest
+  cache, cover art, store cache and the library views.
+- `internal/mp3parts/` — shared MP3 part planner (chapters, overlong splits, fixed fallback).
+- `cmd/q2-audiomp3/`, `internal/sidecar/` — optional MP3 sidecar HTTP service (Bearer validation
+  against Audiobookshelf, read-only library mounts, ffmpeg encoding, cache, Range/HEAD).
 - `internal/sync/` — download engine: sync set, plan/preview, resumable runner, guard rails,
   auto-download add.
 - `internal/playback/` — `.urls` queue writer, `.now` parser, book-time mapping, `progress.json`,

@@ -186,20 +186,21 @@ var fileExists = func(path string) bool {
 // completions, which a resume can reorder), the relay URL for the rest.
 func RecordFrom(rec library.BookRecord, relayURL func(itemID string, index int) string,
 	coverURL func(itemID string) string) Book {
+	tracks := rec.PlayTracks()
 	b := Book{ID: rec.ID, Title: rec.Title, Author: rec.Author, Duration: rec.Duration,
-		Offsets: make([]float64, len(rec.Tracks))}
+		Offsets: make([]float64, len(tracks))}
 	cover := ""
 	if coverURL != nil {
 		cover = coverURL(rec.ID)
 	}
-	for i, t := range rec.Tracks {
+	for i, t := range tracks {
 		b.Offsets[i] = t.StartOffset
 		line := Line{Title: t.Title, Artist: rec.Author, Album: rec.Title, Cover: cover,
 			Seconds: int(t.Duration + 0.5)}
 		// The engine's own name for the file: tracks are numbered (01 - …), a single-file
-		// M4B sits under the book title alone.
-		p := sync.TrackPath(rec.Folder, t, len(rec.Tracks))
-		if rec.SingleFile() {
+		// M4B sits under the book title alone; MP3-parts books are numbered MP3 files.
+		p := sync.TrackPath(rec.Folder, t, len(tracks))
+		if rec.CardSingleFile() {
 			p = sync.BookFilePath(rec.Folder, rec.Title, t.Ext)
 		}
 		if rec.Folder != "" && fileExists(p) {

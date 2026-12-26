@@ -138,7 +138,7 @@ func (e *Engine) Toggle(ctx context.Context, id string) string {
 	if downloaded { // not queued but whole on the card: removal is the book page's row
 		return "Already downloaded · Remove first"
 	}
-	if rec.SingleFile() {
+	if rec.CardSingleFile() {
 		h := rec.Duration / 3600
 		if h > M4BStopHours {
 			if !e.confirm[id] {
@@ -206,7 +206,7 @@ func (e *Engine) AddAuto(ctx context.Context, id string, reserved int64) (added 
 	if tracks == 0 {
 		return false, "no playable tracks", 0
 	}
-	if rec.SingleFile() && rec.Duration/3600 > M4BStopHours {
+	if rec.CardSingleFile() && rec.Duration/3600 > M4BStopHours {
 		return false, "single-file M4B over " + itoa(M4BStopHours) + " hours", 0
 	}
 	need = e.spaceNeeded(rec)
@@ -226,7 +226,7 @@ func (e *Engine) AddAuto(ctx context.Context, id string, reserved int64) (added 
 	if run {
 		e.wakeRun()
 	}
-	if rec.SingleFile() && rec.Duration/3600 > M4BWarnHours {
+	if rec.CardSingleFile() && rec.Duration/3600 > M4BWarnHours {
 		return true, "long single-file M4B (over " + itoa(M4BWarnHours) + " hours)", need
 	}
 	return true, "", need
@@ -236,13 +236,14 @@ func (e *Engine) AddAuto(ctx context.Context, id string, reserved int64) (added 
 // the card, counting partials, without assigning a folder or saving anything.
 func (e *Engine) spaceNeeded(rec library.BookRecord) int64 {
 	var need int64
-	for _, t := range rec.Tracks {
+	tracks := rec.PlayTracks()
+	for _, t := range tracks {
 		if !playable[t.Codec] {
 			continue
 		}
 		if rec.Folder != "" {
-			path := TrackPath(rec.Folder, t, len(rec.Tracks))
-			if rec.SingleFile() {
+			path := TrackPath(rec.Folder, t, len(tracks))
+			if rec.CardSingleFile() {
 				path = BookFilePath(rec.Folder, rec.Title, t.Ext)
 			}
 			if st, err := os.Stat(path); err == nil && st.Size() == t.Size {
@@ -280,6 +281,34 @@ func (e *Engine) ForceAdd(ctx context.Context, id string) string {
 	return "Queued to download again"
 }
 
+// enableMP3 switches a single-file M4B/M4A record with no local files to the sidecar's MP3 part
+// plan. The sidecar's own plan is used so both ends always agree on part boundaries; when the
+// sidecar is unreachable the record stays native. persist writes MP3 and the parts to books.json.
+func (e *Engine) enableMP3(ctx context.Context, rec *library.BookRecord, persist bool) bool {
+	if rec == nil || rec.MP3Mode() || !rec.SingleFile() || rec.Duration <= 0 || len(rec.Files) > 0 {
+		return rec != nil && rec.MP3Mode()
+	}
+	if !e.store.MP3Available(ctx) {
+		return false
+	}
+	pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	parts, err := e.store.SidecarParts(pctx, rec.ID)
+	cancel()
+	if err != nil || !rec.EnableMP3WithPlan(parts) {
+		return false
+	}
+	if persist {
+		if err := library.MutateBooks(e.dir, func(books library.Books) {
+			if r := books[rec.ID]; r != nil && !r.MP3Mode() {
+				r.MP3, r.Parts = true, rec.Parts
+			}
+		}); err != nil {
+			logf("books.json: %v", err)
+		}
+	}
+	return true
+}
+
 // manifestFor fetches a book's record for a toggle's toast, best effort: a cache or nothing
 // serves when the server is out of reach, and a fully-downloaded book says so instead.
 func (e *Engine) manifestFor(ctx context.Context, id string) (library.BookRecord, int, bool) {
@@ -296,8 +325,9 @@ func (e *Engine) manifestFor(ctx context.Context, id string) (library.BookRecord
 			return zero, 0, false
 		}
 	}
+	e.enableMP3(ctx, &rec, true)
 	play := 0
-	for _, t := range rec.Tracks {
+	for _, t := range rec.PlayTracks() {
 		if playable[t.Codec] {
 			play++
 		}
@@ -311,10 +341,11 @@ func (e *Engine) onCard(rec library.BookRecord) int {
 	for _, f := range rec.Files {
 		files[f] = true
 	}
+	tracks := rec.PlayTracks()
 	n := 0
-	for _, t := range rec.Tracks {
-		path := TrackPath(rec.Folder, t, len(rec.Tracks))
-		if rec.SingleFile() {
+	for _, t := range tracks {
+		path := TrackPath(rec.Folder, t, len(tracks))
+		if rec.CardSingleFile() {
 			path = BookFilePath(rec.Folder, rec.Title, t.Ext)
 		}
 		if files[path] {

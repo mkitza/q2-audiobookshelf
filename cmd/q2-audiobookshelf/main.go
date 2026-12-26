@@ -28,7 +28,7 @@ import (
 	"q2-audiobookshelf/internal/sync"
 )
 
-const version = "q2-v0.5.0"
+const version = "q2-v0.6.0"
 
 // The store's HTTP timeout. A Q2SPOT reply is due within the firmware's 15 s (q2spot.Timeout), so
 // one server ask fits comfortably and a list's whole reply is fetched pages ahead where needed.
@@ -268,13 +268,10 @@ func (a *app) relayPort() int {
 }
 
 // relayFetch opens one track's bytes from the server: the live client — a sign-out or a
-// sign-in between asks is honored — or the signed-out word when there is none.
+// sign-in between asks is honored — or the signed-out word when there is none. Sidecar part
+// URLs are routed with the Authorization header, Abs media with its ?token= route.
 func (a *app) relayFetch(ctx context.Context, rel, rangeHdr string) (*http.Response, error) {
-	c := a.store.Client()
-	if c == nil {
-		return nil, abs.ErrAuth
-	}
-	return c.StreamRange(ctx, rel, rangeHdr)
+	return a.store.StreamRange(ctx, rel, rangeHdr)
 }
 
 // relayCover fetches one book's cover for the player's cover thread: 400 px JPEG (the firmware
@@ -295,7 +292,7 @@ func (a *app) relayLookup(itemID string, index int) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	for _, t := range rec.Tracks {
+	for _, t := range rec.PlayTracks() {
 		if t.Index == index && t.ContentURL != "" {
 			return t.ContentURL, true
 		}
@@ -309,6 +306,7 @@ func (a *app) relayLookup(itemID string, index int) (string, bool) {
 // plan, only track facts for the queue and the relay.
 func (a *app) playRecord(id string) (library.BookRecord, bool) {
 	if rec, ok := a.engine.Record(id); ok && len(rec.Tracks) > 0 {
+		a.enableMP3IfAvailable(&rec, true)
 		return rec, true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), httpTimeout)
@@ -323,16 +321,55 @@ func (a *app) playRecord(id string) (library.BookRecord, bool) {
 	return a.playRecordItem(it)
 }
 
+// enableMP3IfAvailable switches a single-file M4B/M4A record with no local source file to MP3
+// parts when the sidecar is reachable. Existing downloaded M4B files stay where they are; new
+// playback and downloads use MP3 parts. persist updates books.json for an engine record; the
+// in-memory playRecs cache is always updated so relay lookups see the same tracks.
+func (a *app) enableMP3IfAvailable(rec *library.BookRecord, persist bool) {
+	if rec == nil || rec.MP3Mode() || !rec.SingleFile() || rec.Duration <= 0 || len(rec.Files) > 0 {
+		return
+	}
+	// The health answer is cached briefly, so a missing sidecar does not delay every page.
+	if !a.store.MP3Available(context.Background()) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	parts, err := a.store.SidecarParts(ctx, rec.ID)
+	cancel()
+	if err != nil || !rec.EnableMP3WithPlan(parts) {
+		return
+	}
+	if persist {
+		if err := library.MutateBooks(a.opts.dir, func(books library.Books) {
+			if r := books[rec.ID]; r != nil && !r.MP3Mode() {
+				r.MP3, r.Parts = true, rec.Parts
+			}
+		}); err != nil {
+			log.Printf("books.json: %v", err)
+		}
+	}
+	a.mu.Lock()
+	if a.playRecs != nil {
+		if old, ok := a.playRecs[rec.ID]; ok && !old.MP3Mode() {
+			old.MP3, old.Parts = true, rec.Parts
+			a.playRecs[rec.ID] = old
+		}
+	}
+	a.mu.Unlock()
+}
+
 // playRecordItem is playRecord from an item already in hand — a page's fetch serves both the
 // page and the play.
 func (a *app) playRecordItem(it abs.Item) (library.BookRecord, bool) {
 	if rec, ok := a.engine.Record(it.ID); ok && len(rec.Tracks) > 0 {
+		a.enableMP3IfAvailable(&rec, true)
 		return rec, true
 	}
 	a.mu.Lock()
 	rec, ok := a.playRecs[it.ID]
 	a.mu.Unlock()
 	if ok {
+		a.enableMP3IfAvailable(&rec, false)
 		return rec, true
 	}
 	r := library.RecordFromItem(it)
@@ -342,6 +379,7 @@ func (a *app) playRecordItem(it abs.Item) (library.BookRecord, bool) {
 	}
 	a.playRecs[r.ID] = r
 	a.mu.Unlock()
+	a.enableMP3IfAvailable(&r, false)
 	return r, true
 }
 

@@ -294,15 +294,16 @@ func (a *app) detailsPage(id string) q2spot.Reply {
 	if !ok || rec.Folder == "" {
 		return a.serverDetails(id)
 	}
+	tracks := rec.PlayTracks()
 	onCard := 0
-	for _, t := range rec.Tracks {
+	for _, t := range tracks {
 		if _, err := os.Stat(trackPathFor(rec, t)); err == nil {
 			onCard++
 		}
 	}
-	state := fmt.Sprintf("%d of %d tracks on the card", onCard, len(rec.Tracks))
+	state := fmt.Sprintf("%d of %d tracks on the card", onCard, len(tracks))
 	switch {
-	case len(rec.Tracks) > 0 && onCard == len(rec.Tracks):
+	case len(tracks) > 0 && onCard == len(tracks):
 		state = "Complete"
 	case onCard == 0:
 		state = "No files on the card yet"
@@ -317,7 +318,7 @@ func (a *app) detailsPage(id string) q2spot.Reply {
 	}
 	rows = append(rows, info("Server updated", upd))
 	rows = append(rows, info("Folder", rec.Folder))
-	for _, t := range rec.Tracks {
+	for _, t := range tracks {
 		path := trackPathFor(rec, t)
 		sub := path
 		if _, err := os.Stat(path); err != nil {
@@ -351,7 +352,7 @@ func (a *app) serverDetails(id string) q2spot.Reply {
 	rec, ok := a.playRecordItem(it)
 	n := 0
 	if ok {
-		n = len(rec.Tracks)
+		n = len(rec.PlayTracks())
 	}
 	return q2spot.Reply{Rows: []q2spot.Row{
 		info(it.Media.Metadata.Title, "Not downloaded"),
@@ -364,10 +365,10 @@ func (a *app) serverDetails(id string) q2spot.Reply {
 // trackPathFor is the card path the engine names a track with (the single-file M4B under the
 // book's title, the rest numbered).
 func trackPathFor(rec library.BookRecord, t library.Track) string {
-	if rec.SingleFile() {
+	if rec.CardSingleFile() {
 		return sync.BookFilePath(rec.Folder, rec.Title, t.Ext)
 	}
-	return sync.TrackPath(rec.Folder, t, len(rec.Tracks))
+	return sync.TrackPath(rec.Folder, t, len(rec.PlayTracks()))
 }
 
 // autoDownloadCheck is the New Books Auto-Download pass, run at start, hourly, and when the

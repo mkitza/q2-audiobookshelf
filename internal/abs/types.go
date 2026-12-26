@@ -80,13 +80,38 @@ type MediaTrack struct {
 }
 
 // AudioFile is one entry of media.audioFiles[]: its codec gates what may be downloaded.
+// Real servers nest filename/ext/size/path under metadata, while some fixtures and older
+// answers flatten them; both are read, with the nested metadata winning when present.
 type AudioFile struct {
-	Index    int    `json:"index"`
+	Index    int               `json:"index"`
+	Filename string            `json:"filename"`
+	Ext      string            `json:"ext"`
+	Size     int64             `json:"size"`
+	Codec    string            `json:"codec"`
+	MimeType string            `json:"mimeType"`
+	Exclude  bool              `json:"exclude"`
+	Metadata AudioFileMetadata `json:"metadata"`
+}
+
+// AudioFileMetadata is media.audioFiles[].metadata: where the server's copy of the file sits
+// inside the Audiobookshelf container.
+type AudioFileMetadata struct {
 	Filename string `json:"filename"`
 	Ext      string `json:"ext"`
+	Path     string `json:"path"`
 	Size     int64  `json:"size"`
-	Codec    string `json:"codec"`
-	MimeType string `json:"mimeType"`
+	MtimeMs  int64  `json:"mtimeMs"`
+}
+
+// Path is the server-side file path, whether the server nested it under metadata or flattened it.
+func (a AudioFile) Path() string { return a.Metadata.Path }
+
+// SizeBytes is the file's size from the nested metadata or the flattened field.
+func (a AudioFile) SizeBytes() int64 {
+	if a.Metadata.Size > 0 {
+		return a.Metadata.Size
+	}
+	return a.Size
 }
 
 type ItemMetadata struct {

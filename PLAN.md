@@ -40,7 +40,9 @@ Everything here is grounded in two documents that were read in full while writin
 
 - **Streaming podcasts from ABS podcast libraries.** q2-podcasts already covers podcasts; ABS's
   podcast support is a stretch goal for later (§13).
-- **Transcoding.** Downloads are original files; the Q2's codec list decides what is offered (§12.1).
+- **Server-side transcoding library-wide.** Downloads are normally original files; the Q2's codec
+  list decides what is offered (§12.1). An optional local sidecar derives MP3 parts for
+  single-file M4B/M4A books (milestone 0.6); the stock Audiobookshelf server is untouched.
 - **Ebooks.** Audiobookshelf items with only `ebookFile` and no audio tracks are shown but not
   downloadable (§14).
 - **Bookmarks** (`/api/me/progress/:id/bookmark`) — no Q2 UI for them yet.
@@ -536,6 +538,14 @@ server can split it`); longer than **24 h** requires a second press ("Download a
 Multi-file books are never warned. (Measured numbers live in q2-pod's internals; both
 thresholds are conservative under them.)
 
+When the optional local MP3 sidecar answers under `/q2-audio/`, every single-file `.m4b`/`.m4a`
+book instead uses derived MP3 parts: the shared planner uses chapters, splits overlong chapters
+and falls back to fixed parts; the app queues/downloads those parts with book-time offsets and
+bypasses the native M4B length and stream-memory guards. The sidecar validates the caller's
+Audiobookshelf Bearer token, reads the same read-only mounts, and caches ffmpeg output with
+Range/HEAD serving. Existing native downloaded M4Bs remain until removed and re-downloaded;
+without sidecar reachability the app falls back to native behavior.
+
 ### 12.3 Lengths and limits
 
 | Limit | Value | Handling |
@@ -627,6 +637,7 @@ refused by the firmware and the app's message explains; remove a book; uninstall
 | **0.3 — download** | sync engine: selection, preview, progress rows, resume, naming, removal; Downloaded section | A book survives Wi-Fi drops and USB storage and is fully offline afterwards |
 | **0.4 — playback + sync** | `.urls` queues (card paths + relay), `.now` mapping, Continue, progress PATCH/batch, mark finished | Listen offline across reboots; the server's web app shows the same position |
 | **0.5 — polish** | Settings rows, auto-download new books in followed series, log/Details pages, README, CHANGELOG, q2-pod listing PR | The listing PR is one line + one row |
+| **0.6 — MP3 parts** | optional `q2-audiomp3` sidecar; shared MP3 part planner; single-file M4B/M4A playback and downloads prefer MP3 parts, preserve Continue/chapters/progress, bypass native M4B guards, offline after download | A long single-file M4B streams and downloads as numbered MP3 parts, and a downloaded book plays offline |
 
 The listing PR goes up at 0.5, with "not yet tried on a Q2" honesty in its description if no
 device was available (per q2-pod's contribution rules), and the repo carries the build/test

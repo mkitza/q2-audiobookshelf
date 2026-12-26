@@ -30,6 +30,56 @@ func (e *Engine) download(ctx context.Context, p pick) {
 		return
 	}
 	id := p.bp.ID
+	// A sidecar part's exact MP3 length is known only once encoded; the estimate in the record
+	// is a few bytes off, so ask the sidecar before checking space or writing the body.
+	if abs.IsSidecarURL(p.track.Track.ContentURL) {
+		hctx, hcancel := context.WithTimeout(ctx, 12*time.Minute)
+		sz, err := e.store.SidecarSize(hctx, p.track.Track.ContentURL)
+		hcancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			e.Lock()
+			bs := e.st[id]
+			if bs == nil {
+				bs = &BookState{ID: id, Title: p.bp.Title, Author: p.bp.Author}
+				e.st[id] = bs
+			}
+			key := id + "/" + itoa(p.track.Track.Index)
+			e.fails[key]++
+			if e.fails[key] >= 2 {
+				bs.Failed++
+				bs.Note = "failed twice: " + p.track.Track.Filename
+			} else {
+				bs.Note = "the part could not be prepared; trying again"
+			}
+			e.Unlock()
+			e.finishState(ctx, id)
+			return
+		}
+		if sz > 0 && sz != p.track.Track.Size {
+			old := p.track.Track.Size
+			p.track.Track.Size = sz
+			p.bp.Total += sz - old
+			idx := p.track.Track.Index
+			e.Lock()
+			e.saveBooksLocked(func(books library.Books) {
+				if r := books[id]; r != nil {
+					for i := range r.Parts {
+						if r.Parts[i].Index == idx {
+							r.Parts[i].Size = sz
+						}
+					}
+				}
+			})
+			if bs := e.st[id]; bs != nil && bs.Total > 0 {
+				bs.Total += sz - old
+				bs.Have += sz - old
+			}
+			e.Unlock()
+		}
+	}
 	e.Lock()
 	bs := e.st[id]
 	if bs == nil {
@@ -102,7 +152,7 @@ func (e *Engine) finishState(ctx context.Context, id string) {
 	if bs != nil && haveRec {
 		rec = *rc
 		play, on := 0, e.onCard(rec)
-		for _, t := range rec.Tracks {
+		for _, t := range rec.PlayTracks() {
 			if playable[t.Codec] {
 				play++
 			}
@@ -255,13 +305,12 @@ func (e *Engine) renameRecorded(p pick, partial, target string) error {
 	return nil
 }
 
-// stream opens the track's bytes from byte have.
+// stream opens the track's bytes from byte have, routing sidecar part URLs through the store.
 func (e *Engine) stream(ctx context.Context, rel string, have int64) (io.ReadCloser, int, error) {
-	c := e.store.Client()
-	if c == nil {
+	if e.store.Client() == nil {
 		return nil, 0, abs.ErrOffline
 	}
-	return c.TrackStream(ctx, rel, have)
+	return e.store.TrackStream(ctx, rel, have)
 }
 
 // writeBody reads the stream onto the card in whole checkpoint chunks: the network hands out

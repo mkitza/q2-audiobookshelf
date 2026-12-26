@@ -3,6 +3,8 @@ package library
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +41,9 @@ type Store struct {
 	sort   string      // the Library section's order: abs.SortAdded, SortTitle or SortYear
 	filter string      // the Library section's filter: a query value from abs's helpers, "" all
 	cache  map[string]cacheEntry
+
+	mp3At time.Time // sidecar health's last look
+	mp3OK bool
 }
 
 type cacheEntry struct {
@@ -180,6 +185,7 @@ func (s *Store) finish(ctx context.Context, creds Credentials) error {
 	s.mu.Lock()
 	s.creds, s.client, s.state, s.reason = creds, c, StateOK, ""
 	s.cache = map[string]cacheEntry{}
+	s.mp3At = time.Time{}
 	s.mu.Unlock()
 	return nil
 }
@@ -190,8 +196,109 @@ func (s *Store) SignOut() error {
 	s.mu.Lock()
 	s.creds, s.client, s.state, s.reason = Credentials{}, nil, StateOK, ""
 	s.cache = map[string]cacheEntry{}
+	s.mp3At = time.Time{}
 	s.mu.Unlock()
 	return err
+}
+
+// sidecarTTL is how long a sidecar health answer is reused: a play press and a downloads preview
+// should not each pay a probe, while a sidecar started after the app is found within half a minute.
+const sidecarTTL = 30 * time.Second
+
+// MP3Available reports whether the sidecar transcoder is reachable. It is cached briefly; a
+// signed-out state or a probe failure is false, so the app falls back to native M4B playback.
+func (s *Store) MP3Available(ctx context.Context) bool {
+	s.mu.Lock()
+	c := s.client
+	if c == nil {
+		s.mu.Unlock()
+		return false
+	}
+	if !s.mp3At.IsZero() && time.Since(s.mp3At) < sidecarTTL {
+		ok := s.mp3OK
+		s.mu.Unlock()
+		return ok
+	}
+	s.mu.Unlock()
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	ok := c.SidecarAvailable(pctx)
+	s.mu.Lock()
+	// Another goroutine may have just probed; its fresh answer is as good as ours.
+	if s.mp3At.IsZero() || time.Since(s.mp3At) >= sidecarTTL {
+		s.mp3At, s.mp3OK = time.Now(), ok
+	} else {
+		ok = s.mp3OK
+	}
+	s.mu.Unlock()
+	return ok
+}
+
+// SetMP3Available pins the health answer for tests and for an explicit setting refresh.
+func (s *Store) SetMP3Available(ok bool) {
+	s.mu.Lock()
+	s.mp3At, s.mp3OK = time.Now(), ok
+	s.mu.Unlock()
+}
+
+// StreamRange opens a track's bytes with Range, routing sidecar-part URLs to the sidecar client
+// (Authorization header only) and everything else to Abs's static route.
+func (s *Store) StreamRange(ctx context.Context, rel, rangeHdr string) (*http.Response, error) {
+	c := s.Client()
+	if c == nil {
+		return nil, abs.ErrAuth
+	}
+	if abs.IsSidecarURL(rel) {
+		return c.StreamRangeSidecar(ctx, rel, rangeHdr)
+	}
+	return c.StreamRange(ctx, rel, rangeHdr)
+}
+
+// TrackStream is StreamRange from a byte offset, for the download engine's per-track resume.
+func (s *Store) TrackStream(ctx context.Context, rel string, from int64) (io.ReadCloser, int, error) {
+	if abs.IsSidecarURL(rel) {
+		c := s.Client()
+		if c == nil {
+			return nil, 0, abs.ErrAuth
+		}
+		rangeHdr := ""
+		if from > 0 {
+			rangeHdr = "bytes=" + strconv.FormatInt(from, 10) + "-"
+		}
+		resp, err := c.StreamRangeSidecar(ctx, rel, rangeHdr)
+		if err != nil {
+			return nil, 0, err
+		}
+		return resp.Body, resp.StatusCode, nil
+	}
+	c := s.Client()
+	if c == nil {
+		return nil, 0, abs.ErrAuth
+	}
+	return c.TrackStream(ctx, rel, from)
+}
+
+// SidecarSize asks the sidecar for the exact Content-Length of a transcoded part.
+func (s *Store) SidecarSize(ctx context.Context, rel string) (int64, error) {
+	c := s.Client()
+	if c == nil {
+		return 0, abs.ErrAuth
+	}
+	return c.SidecarSize(ctx, rel)
+}
+
+// SidecarParts asks the sidecar for the item's MP3 plan; a good answer also marks the sidecar
+// available for the health cache.
+func (s *Store) SidecarParts(ctx context.Context, id string) ([]abs.SidecarPart, error) {
+	c := s.Client()
+	if c == nil {
+		return nil, abs.ErrAuth
+	}
+	parts, err := c.SidecarParts(ctx, id)
+	if err == nil {
+		s.SetMP3Available(true)
+	}
+	return parts, err
 }
 
 // cached runs fetch, keeping a good result for TTL; a second ask within the window is served from

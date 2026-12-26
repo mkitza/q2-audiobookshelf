@@ -91,6 +91,7 @@ func (e *Engine) Plan(ctx context.Context) (Plan, error) {
 				return Plan{}, err
 			}
 		}
+		e.enableMP3(ctx, &rec, true)
 		bp := e.bookPlan(&rec, books)
 		p.Books = append(p.Books, bp)
 		p.Total += bp.Bytes
@@ -118,9 +119,10 @@ func (e *Engine) dropSetLocked(id string) {
 // bookPlan is one book's work: the codec gate first, then the card's state per track, then the
 // folder when work remains.
 func (e *Engine) bookPlan(rec *library.BookRecord, books library.Books) BookPlan {
+	tracks := rec.PlayTracks()
 	bp := BookPlan{ID: rec.ID, Title: rec.Title, Author: rec.Author,
-		Folder: rec.Folder, Count: len(rec.Tracks), SingleFile: rec.SingleFile()}
-	for _, t := range rec.Tracks {
+		Folder: rec.Folder, Count: len(tracks), SingleFile: rec.CardSingleFile()}
+	for _, t := range tracks {
 		if !playable[t.Codec] {
 			bp.NotPlayable++
 			continue
@@ -138,7 +140,7 @@ func (e *Engine) bookPlan(rec *library.BookRecord, books library.Books) BookPlan
 		bp.Total += t.Size
 	}
 	// the single-file M4B's length guard, from the manifest's whole-book duration (seconds)
-	if rec.SingleFile() && len(bp.Tracks) > 0 {
+	if rec.CardSingleFile() && len(bp.Tracks) > 0 {
 		h := rec.Duration / 3600
 		bp.LongM4B = h > M4BWarnHours
 		bp.VeryLongM4B = h > M4BStopHours
