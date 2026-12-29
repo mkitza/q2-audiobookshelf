@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="q2-audiobookshelf — Audiobookshelf for the Shanling Q2" width="960">
+</p>
+
 # q2-audiobookshelf
 
 An Audiobookshelf client for the Shanling Q2 running [Q2 Pod](https://github.com/DiamondBond/q2-pod):

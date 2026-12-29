@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
+  <title id="title">q2-audiobookshelf — Audiobookshelf for the Shanling Q2</title>
+  <desc id="desc">Social preview with the q2-audiobookshelf logo and wordmark on a dark indigo background.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1B2057"/>
+      <stop offset="0.55" stop-color="#11143C"/>
+      <stop offset="1" stop-color="#090B22"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0.5" cy="0.18" r="0.6">
+      <stop offset="0" stop-color="#5564EE" stop-opacity="0.48"/>
+      <stop offset="1" stop-color="#5564EE" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0.95" cy="1" r="0.6">
+      <stop offset="0" stop-color="#FFC857" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#FFC857" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5665EC"/>
+      <stop offset="0.55" stop-color="#353DB4"/>
+      <stop offset="1" stop-color="#1F246B"/>
+    </linearGradient>
+    <radialGradient id="shine" cx="0.2" cy="0.1" r="0.95">
+      <stop offset="0" stop-color="#B4BDFF" stop-opacity="0.5"/>
+      <stop offset="0.45" stop-color="#B4BDFF" stop-opacity="0.1"/>
+      <stop offset="1" stop-color="#B4BDFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="warm" cx="0.8" cy="0.85" r="0.6">
+      <stop offset="0" stop-color="#FFC857" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#FFC857" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="markShadow" x="-25%" y="-25%" width="150%" height="160%">
+      <feDropShadow dx="0" dy="16" stdDeviation="18" flood-color="#05061A" flood-opacity="0.6"/>
+    </filter>
+    <symbol id="mark" viewBox="0 0 512 512">
+      <rect x="20" y="20" width="472" height="472" rx="116" fill="url(#tile)"/>
+      <rect x="20" y="20" width="472" height="472" rx="116" fill="url(#warm)"/>
+      <rect x="20" y="20" width="472" height="472" rx="116" fill="url(#shine)"/>
+      <path d="M138 294 C138 178 176 110 256 110 C336 110 374 178 374 294" fill="none" stroke="#FFFFFF" stroke-width="48" stroke-linecap="round"/>
+      <rect x="92" y="268" width="92" height="128" rx="42" fill="#FFFFFF"/>
+      <rect x="328" y="268" width="92" height="128" rx="42" fill="#FFFFFF"/>
+      <rect x="116" y="292" width="40" height="80" rx="20" fill="#FFC857"/>
+      <rect x="356" y="292" width="40" height="80" rx="20" fill="#FFC857"/>
+      <g stroke="#252A7C" stroke-width="14" stroke-linejoin="round">
+        <path d="M256 380 C222 350 172 344 126 360 L126 432 C172 416 222 424 256 452 Z" fill="#FFFFFF"/>
+        <path d="M256 380 C290 350 340 344 386 360 L386 432 C340 416 290 424 256 452 Z" fill="#F0EDFF"/>
+      </g>
+    </symbol>
+  </defs>
+
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <rect width="1280" height="640" fill="url(#glowA)"/>
+  <rect width="1280" height="640" fill="url(#glowB)"/>
+  <g fill="none" stroke="#7884F4" opacity="0.1">
+    <circle cx="1100" cy="70" r="170" stroke-width="2"/>
+    <circle cx="1100" cy="70" r="270" stroke-width="2"/>
+    <circle cx="1100" cy="70" r="380" stroke-width="2"/>
+    <circle cx="130" cy="590" r="160" stroke-width="2"/>
+    <circle cx="130" cy="590" r="260" stroke-width="2"/>
+  </g>
+
+  <g filter="url(#markShadow)">
+    <use href="#mark" x="500" y="52" width="280" height="280"/>
+  </g>
+
+  <text x="640" y="386" text-anchor="middle" fill="#FFC857" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="700" letter-spacing="4">SHANLING Q2 · Q2 POD · AUDIOBOOKSHELF</text>
+  <text x="640" y="472" text-anchor="middle" fill="#FFFFFF" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="84" font-weight="800" letter-spacing="-2.4">q2-audiobookshelf</text>
+  <text x="640" y="528" text-anchor="middle" fill="#C8D0FF" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="32" font-weight="500">Your Audiobookshelf library, offline on the Q2</text>
+  <text x="640" y="592" text-anchor="middle" fill="#7E8AD4" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="500" letter-spacing="0.4">github.com/mkitza/q2-audiobookshelf</text>
+</svg>
