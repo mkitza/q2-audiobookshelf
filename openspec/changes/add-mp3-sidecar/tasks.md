@@ -16,5 +16,5 @@
 - [x] 7. Hermetic full-stack app test through the real sidecar handler and env-gated read-only
       integration tests for the sidecar.
 - [x] 8. Documentation: README, PLAN non-goals/limits, CHANGELOG, OpenSpec change/spec deltas.
-- [ ] 9. Deployment: sidecar service/container and `/q2-audio/` reverse-proxy route on anna
+- [x] 9. Deployment: sidecar service/container and `/q2-audio/` reverse-proxy route on anna
       (kept separate from this code change).
