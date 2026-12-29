@@ -1,9 +1,14 @@
 # Changelog
 
-All notable changes to q2-audiobookshelf, the Audiobookshelf client for the Shanling Q2.
-Versions correspond to the milestones in [PLAN.md](PLAN.md) §16.
+All notable changes to q2-audiobookshelf, the Audiobookshelf client for the Shanling Q2, are
+documented in this file.
 
-## 0.6.0 — MP3 parts
+The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and this
+project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.6.0] - 2026-12-29
 
 ### Added
 
@@ -26,7 +31,7 @@ Versions correspond to the milestones in [PLAN.md](PLAN.md) §16.
 - Hermetic sidecar/app tests (fake and real ffmpeg, full-stack app test through the real sidecar
   handler) and env-gated read-only integration tests (`Q2ABS_INTEG`/`Q2MP3_INTEG`).
 
-## 0.5.0 — settings and polish
+## [0.5.0] - 2026-12-23
 
 ### Added
 
@@ -78,7 +83,7 @@ Versions correspond to the milestones in [PLAN.md](PLAN.md) §16.
 - The media-stream stall guard no longer cancels a stream that resumes exactly as its idle
   timer fires.
 
-## 0.4.0 — playback and position sync
+## [0.4.0] - 2026-12-22
 
 ### Added
 
@@ -101,7 +106,7 @@ Versions correspond to the milestones in [PLAN.md](PLAN.md) §16.
 
 - `.gitignore` no longer excludes `cmd/q2-audiobookshelf/downloads.go` and its test.
 
-## 0.3.0 — downloads
+## [0.3.0] - 2026-12-22
 
 ### Added
 
@@ -115,7 +120,7 @@ Versions correspond to the milestones in [PLAN.md](PLAN.md) §16.
   single-file M4B length guards (warn over 15 h, confirm over 24 h).
 - Removal, re-download after server changes, hand-deleted folder detection.
 
-## 0.2.0 — browse
+## [0.2.0] - 2026-12-07
 
 ### Added
 
@@ -127,7 +132,7 @@ Versions correspond to the milestones in [PLAN.md](PLAN.md) §16.
 - Book detail page, chapter list, series/author links and search.
 - Login rate-limit retry and friendly offline/expired-token pages.
 
-## 0.1.0 — app skeleton
+## [0.1.0] - 2026-12-07
 
 ### Added
 
@@ -136,3 +141,6 @@ Versions correspond to the milestones in [PLAN.md](PLAN.md) §16.
 - Q2SPOT/1 browse socket, status/state file, single instance, idle exit, logging with host-only
   URLs and 256 KB rotation, Wi-Fi follow lifecycle.
 - Emulator fixtures (`contrib/emulator/absfake`).
+
+[Unreleased]: https://github.com/mkitza/q2-audiobookshelf/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/mkitza/q2-audiobookshelf/releases/tag/v0.6.0

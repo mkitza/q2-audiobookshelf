@@ -22,9 +22,10 @@ The design and roadmap are in [PLAN.md](PLAN.md); release notes in [CHANGELOG.md
 
 - **App Store:** once the q2-pod listing is merged, install **Audiobookshelf** from
   **Library → App Store** on the Q2 (it installs the release zip over Wi-Fi).
-- **From the card:** unzip a release `audiobookshelf.zip` at the card's root, so it creates
-  `.audiobookshelf/` with `q2app`, `run`, `q2-audiobookshelf`, `icon.png` and `icon-40.png`.
-  The app then appears as **Audiobookshelf** under Streaming.
+- **From the card:** download `audiobookshelf.zip` from
+  [GitHub releases](https://github.com/mkitza/q2-audiobookshelf/releases/latest) and unzip it at
+  the card's root, so it creates `.audiobookshelf/` with `q2app`, `run`, `q2-audiobookshelf`,
+  `icon.png` and `icon-40.png`. The app then appears as **Audiobookshelf** under Streaming.
 
 The app keeps its state in `.audiobookshelf/` on the card and downloads media to
 `/mnt/mmc/Audiobooks/<Author>/<Book>/` — the firmware's own Audiobooks folder, so downloaded books
@@ -284,3 +285,8 @@ Q2ABS_INTEG=http://your-server:28086 Q2ABS_TOKEN=<api-token> Q2MP3_INTEG=http://
 Podcasts, ebook files, listening-session upload, sleep timer, collections, stream cache and
 offline bookmark UI are out of scope; see PLAN.md §13. There is no background sync when the app
 is not started by Q2 Pod's own lifecycle (Wi-Fi-up and an active stream restart it).
+
+## License
+
+This project is licensed under the GNU General Public License v3.0 only
+(`GPL-3.0-only`). See [LICENSE](LICENSE).

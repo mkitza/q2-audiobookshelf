@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test and vet
+        run: |
+          go test -race -count=1 ./...
+          go vet ./...
+          python3 contrib/shanlingq2/test_launcher.py
+      - name: Build Q2 card app package
+        run: ./contrib/shanlingq2/build.sh

@@ -1,0 +1,67 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test
+        run: |
+          go test -race -count=1 ./...
+          go vet ./...
+          python3 contrib/shanlingq2/test_launcher.py
+      - name: Build Q2 card app package
+        run: ./contrib/shanlingq2/build.sh
+      - name: Verify release asset
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          want = {
+              ".audiobookshelf/q2app",
+              ".audiobookshelf/icon.png",
+              ".audiobookshelf/icon-40.png",
+              ".audiobookshelf/run",
+              ".audiobookshelf/q2-audiobookshelf",
+          }
+          with zipfile.ZipFile("target/shanlingq2/audiobookshelf.zip") as z:
+              names = set(z.namelist())
+          if names != want:
+              raise SystemExit(f"unexpected zip entries: {sorted(names)}")
+          print("zip entries ok:", ", ".join(sorted(names)))
+          PY
+          sha256sum target/shanlingq2/audiobookshelf.zip > target/shanlingq2/SHA256SUMS
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY' > release-notes.md
+          import os, pathlib, re
+          tag = os.environ["TAG"]
+          version = tag[1:] if tag.startswith("v") else tag
+          text = pathlib.Path("CHANGELOG.md").read_text()
+          m = re.search(
+              rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              text,
+              re.M | re.S,
+          )
+          print(m.group(1).strip() if m else f"Release {tag}.")
+          PY
+          gh release create "$TAG" \
+            target/shanlingq2/audiobookshelf.zip \
+            target/shanlingq2/SHA256SUMS \
+            --title "q2-audiobookshelf $TAG" \
+            --notes-file release-notes.md \
+            --verify-tag
